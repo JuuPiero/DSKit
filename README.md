@@ -18,6 +18,7 @@ tools/      TypeScript (Node) — được bundle vào code build của engine
   fonts.ts      đọc TrueType + rasterize glyph atlas
   replay.ts     chuỗi input kịch bản → file đọc bởi native/src/replay.cpp
   citra.ts      chạy .3dsx trong Citra portable, lấy log + ảnh chụp
+  audio.ts      WAV → PCM16 xen kẽ, thông tin header Ogg Vorbis / MP3, ngưỡng streaming (STREAM_SECONDS)
 compiler/   trình biên dịch TypeScript → C++ (TypeScript compiler API, kiểu đầy đủ)
   compiler.ts   TsCppCompiler: câu lệnh, biểu thức, class / interface / generic, closure, coroutine / async,
                 JSON, regex, bảng reflection; mọi thứ của engine đến từ EngineProfile + các hook của lớp con
@@ -32,6 +33,9 @@ native/     C++ biên dịch vào mọi app
   dsk/replay.h    input kịch bản cho test tự động
   dsk/keydeck.h   bàn phím PC + touchpad trên màn hình dưới (trên InputDeck3DS; chỉ biên dịch khi app bật, `keydeckBuild`),
                   TextEdit (sửa chữ có con trỏ, Telex), PromptBox (ô hiện chữ đang gõ cho màn trên), drawText (font 8x8 + dấu tiếng Việt)
+  dsk/audio.h     âm thanh: clip (PCM16 trong bộ nhớ / stream từ romfs, Ogg Vorbis / MP3 — decoder `audio_ogg.cpp` / `audio_mp3.cpp`
+                  chỉ biên dịch khi cần, `audioDecoders`), 24 voice DSP (ndsp) có cướp voice theo ưu tiên, luồng stream, mixer phần mềm
+                  cho test trên PC / máy thiếu dspfirm, `panGains` / `distanceGain` (`audioSources`; third_party/audio = stb_vorbis, dr_mp3)
   dsk/lang.h      runtime ngôn ngữ cho code do compiler sinh ra: String, Array, Map / Set, Ref, Function, Opt... (src/lang.cpp, `langSources`)
 tests/      test chạy trên PC bằng g++ (keydeck_test.cpp: lệnh build ở đầu file)
 bin/        makerom.exe, bannertool.exe (Windows)

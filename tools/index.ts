@@ -12,3 +12,4 @@ export * from './bake';
 export * from './fonts';
 export * from './replay';
 export * from './citra';
+export * from './audio';

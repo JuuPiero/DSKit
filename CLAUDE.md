@@ -47,6 +47,14 @@ Drawing is in the sibling libraries ThreeDS / TwoDS / Opengl3DS (`F:\Workspace\S
 - `import type * as TS from 'typescript'` only (type position): the consumer passes its own `ts` module
   (CompileOptions.ts) and maps `typescript` in its tsconfig paths.
 
+- Audio (`native/include/dsk/audio.h`, `src/audio.cpp` = `audioSources`; decoders `src/audio_ogg.cpp` / `audio_mp3.cpp` =
+  `audioDecoders.ogg` / `.mp3`, linked only when a game ships such files — they register themselves): engine-independent
+  voices; an engine keeps its own sources / components and per frame sets `voice(i).gainL / gainR / rate` + `apply(i)`,
+  `begin`s pending voices, `release`s finished ones, then `tick(dt)` once. `owner` is the engine's key (Pia: entity,
+  Undot: active-sound id) — compare `serial` too, a stolen voice keeps its index. Status lines go through `setLogName`,
+  clip problems through `setLogger`. Host builds mix with `hostMix` (tests drive it; on a 3DS without ndsp `tick` does).
+  Build side: `tools/audio.ts` (decodeWav, oggInfo, mp3Info, STREAM_SECONDS). Tests: PiaEngine com.pia.3ds
+  `Tests~/fx.test.ts` (mixer, streaming, decoders), Undot `plugins/Nintendo3DS/Tests` (host mix of a level).
 - KeyDeck (`native/include/dsk/keydeck.h`, `src/keydeck.cpp`): wraps the owner's InputDeck3DS `inputdeck::Panel`
   (sibling checkout, found by `resolveLibraries` → `inputdeck`); compiled only by apps that enable it (`keydeckBuild`),
   not part of `nativeSources`. InputDeck3DS is the owner's repo: report changes there, never commit them.
