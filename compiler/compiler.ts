@@ -159,6 +159,8 @@ export interface EngineProfile {
   decorators: { serializable: string[]; field: string[]; nonSerialized: string[] };
   /** fields without a decorator are serialized when the engine can infer their type from the default */
   serializeUndecorated: boolean;
+  /** handle types whose script fields are read even without a decorator (fields the runtime binds by name) */
+  serializeHandles?: string[];
   /** script macros of the class declaration / registration (`<script>(Name)`, `<scriptBase>(Name, Base)`, `<register>(Name)`) */
   macros: { script: string; scriptBase: string; register: string };
   /**
@@ -1113,7 +1115,8 @@ export class TsCppCompiler {
         const meta = this.fieldMeta(mem);
         // core registry.getFields: a @field decorator, or a default value whose type it can infer
         const serialized = !isStatic && !ts.isPrivateIdentifier(mem.name) && !meta.nonSerialized && (ci.isScript || ci.serializable) &&
-          (meta.decorated || (this.profile.serializeUndecorated && !name.startsWith('_') && this.inferableDefault(mem.initializer, t)));
+          (meta.decorated || (this.profile.serializeUndecorated && !name.startsWith('_') && this.inferableDefault(mem.initializer, t)) ||
+            (t.k === 'handle' && !!this.profile.serializeHandles?.includes(t.name)));
         const f: FieldInfo = { name, cpp: cppIdent(name.replace(/^#/, 'p_')), t, init: mem.initializer, isStatic, serialized, node: mem, enumNames: meta.options };
         (isStatic ? ci.statics : ci.fields).push(f);
       } else if (ts.isMethodDeclaration(mem)) {
