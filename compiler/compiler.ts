@@ -203,6 +203,8 @@ export interface EngineProfile {
   newScriptMessage(name: string): string;
 }
 
+/** EngineProfile.messageArgs types passed by value (C++ built-ins, not runtime classes) */
+const PRIMITIVE_MESSAGE_ARGS = new Set(['float', 'double', 'int32_t', 'bool']);
 /** JS error classes (lib): thrown as <ns>ErrorObject */
 const ERROR_TYPES = new Set(['Error', 'RangeError', 'TypeError', 'SyntaxError', 'ReferenceError', 'EvalError', 'URIError']);
 /** JavaScript's byte types: native handles of the script runtime */
@@ -1324,6 +1326,8 @@ export class TsCppCompiler {
   protected messageParams(m: { name: string; params: { cpp: string }[] }): string {
     const arg = this.profile.messageArgs[m.name];
     if (!arg) return '';
+    // a number (UE Tick(DeltaSeconds)): by value; an engine object (Pia onCollisionEnter(Collision)): <ns>Arg by const reference
+    if (PRIMITIVE_MESSAGE_ARGS.has(arg)) return `${arg}${m.params[0] ? ' ' + m.params[0].cpp : ''}`;
     return `const ${NS}${arg}&${m.params[0] ? ' ' + m.params[0].cpp : ''}`;
   }
 
@@ -1352,7 +1356,10 @@ export class TsCppCompiler {
       // messages with an argument: (other) or no parameter; the override takes `const <ns><Arg>&`
       if (kind !== 'normal') this.error(node.name ?? node, `${name}() must be a plain method (no async / generator)`);
       if (params.length > 1) this.error(node.parameters[1], `${name}() takes one parameter (${arg})`);
-      if (params[0] && !(params[0].t.k === 'handle' && params[0].t.name === arg) && params[0].t.k !== 'error') this.error(node.parameters[0], `${name}(): the parameter is a ${arg}`);
+      const argOk = (t: CType) => (PRIMITIVE_MESSAGE_ARGS.has(arg) ? (arg === 'bool' ? t.k === 'bool' : isNumeric(t)) : t.k === 'handle' && t.name === arg);
+      if (params[0] && !argOk(params[0].t) && params[0].t.k !== 'error') this.error(node.parameters[0], `${name}(): the parameter is a ${PRIMITIVE_MESSAGE_ARGS.has(arg) ? (arg === 'bool' ? 'boolean' : 'number') : arg}`);
+      // a number parameter is passed as the C++ type of the base's virtual (float / int32_t)
+      if (params[0] && PRIMITIVE_MESSAGE_ARGS.has(arg) && arg !== 'bool') params[0].t = arg === 'float' || arg === 'double' ? T.float : T.int;
     } else if (lifecycle && params.length) this.error(node.name ?? node, `${name}() takes no parameters`);
     if (tparams.length && kind !== 'normal') this.error(node.name ?? node, 'generic generator / async methods are not supported');
     if (tparams.length && lifecycle) this.error(node.name ?? node, `${name}() cannot be generic`);
