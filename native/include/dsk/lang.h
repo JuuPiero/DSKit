@@ -36,32 +36,34 @@ namespace dsk {
 // Base of every object generated code holds by reference (MonoBehaviours, plain script classes,
 // arrays / maps / strings' storage, coroutine frames). Not thread-safe (the game is single-threaded).
 // A destroyed component stays in memory while a Ref holds it; Refs to it compare equal to nullptr
-// (Unity's "fake null"): the runtime sets `refDead_` when it destroys the component.
+// (Unity's "fake null"): the runtime marks it dead (`_setRefDead`) when it destroys the component.
 class RefObject {
 public:
     RefObject() = default;
     RefObject(const RefObject&) = delete;
     RefObject& operator=(const RefObject&) = delete;
     virtual ~RefObject() = default;
-    void retain() { ++refs_; }
+    void retain() { bits_ += kOneRef; }
     void release() {
-        if (--refs_ <= 0 && !constructing_) delete this;
+        bits_ -= kOneRef;
+        if (bits_ < kOneRef && !(bits_ & kConstructing)) delete this;  // count <= 0 and not under construction
     }
-    int32_t refCount() const { return refs_; }
-    bool refDead() const { return refDead_; }
-    void _setRefDead() { refDead_ = true; }
+    int32_t refCount() const { return bits_ >> 2; }
+    bool refDead() const { return (bits_ & kDead) != 0; }
+    void _setRefDead() { bits_ |= kDead; }
     // Generated classes are "under construction" from their first member until their creator owns
     // them (makeNew / the runtime's script creation): a constructor passing `this` around (temporary
     // Refs back to 0) must not delete the object.
-    void _constructed() { constructing_ = false; }
+    void _constructed() { bits_ &= ~kConstructing; }
     struct ConstructGuard {
-        explicit ConstructGuard(RefObject* o) { o->constructing_ = true; }
+        explicit ConstructGuard(RefObject* o) { o->bits_ |= kConstructing; }
     };
 
 private:
-    int32_t refs_ = 0;
-    bool refDead_ = false;
-    bool constructing_ = false;
+    // the count in bits 2..31 (retain / release add / subtract 4), the dead / constructing flags in bits 0 / 1: one word,
+    // so the object is vptr + 4 bytes and a subclass's first 4-byte member follows without padding
+    enum : int32_t { kDead = 1, kConstructing = 2, kOneRef = 4 };
+    int32_t bits_ = 0;
 };
 
 // Intrusive strong reference (`dsk::Ref<Enemy>`): `->`, `if (r)`, `r == nullptr` (true for a

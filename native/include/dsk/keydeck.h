@@ -131,23 +131,24 @@ private:
     void addKey(const inputdeck::Event& e, bool fromRelease);
     void releaseAll();
 
+    // (fields largest first: no padding)
     inputdeck::Panel panel_;
-    bool open_ = false;
+    Font font_;
+    Image tab_, panelImg_;
+    std::string typed_;
+    std::vector<inputdeck::Event> events_;
     // tab gesture
-    bool tabTouch_ = false, tabDrag_ = false, panelTouch_ = false, gameTouch_ = false;
-    bool touching_ = false;
     int downX_ = 0, downY_ = 0;
     int edge_ = 2, center_ = 290;  // edge 0 top, 1 right, 2 bottom, 3 left; centre of the tab along it
     int tabX_ = 0, tabY_ = 0;
-    Font font_;
-    Image tab_, panelImg_;
     uint32_t tabVersion_ = 1, panelVersion_ = 0;
+    int mouseDx_ = 0, mouseDy_ = 0, scrollX_ = 0, scrollY_ = 0;
     // input state
     bool held_[CodeCount] = {}, prev_[CodeCount] = {}, pulse_[CodeCount] = {};
-    std::string typed_;
-    std::vector<inputdeck::Event> events_;
-    int mouseDx_ = 0, mouseDy_ = 0, scrollX_ = 0, scrollY_ = 0;
     uint8_t mouseHeld_ = 0, mousePrev_ = 0, clickPulse_ = 0;
+    bool open_ = false;
+    bool tabTouch_ = false, tabDrag_ = false, panelTouch_ = false, gameTouch_ = false;
+    bool touching_ = false;
     bool dragging_ = false;
 };
 
@@ -157,11 +158,11 @@ class TextEdit {
 public:
     std::string text;
     size_t caret = 0;        // byte offset, always on a code point boundary
-    int limit = 0;           // most code points, 0 = no limit
-    bool multiline = false;  // Enter types '\n' instead of submitting
     // the characters the field accepts (content types); null = every printable character
     bool (*accept)(const std::string& text, size_t caret, char c, void* user) = nullptr;
     void* user = nullptr;
+    int limit = 0;           // most code points, 0 = no limit
+    bool multiline = false;  // Enter types '\n' instead of submitting
 
     void reset(std::string value) { text = std::move(value); caret = text.size(); }
 
@@ -192,8 +193,8 @@ private:
     uint32_t version_ = 1;
     std::string hint_, text_;
     size_t caret_ = (size_t)-1;
-    bool password_ = false;
     size_t scroll_ = 0;  // first code point shown on the value line
+    bool password_ = false;
 };
 
 }  // namespace keydeck

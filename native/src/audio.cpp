@@ -211,41 +211,42 @@ constexpr int kStreamFrames = 4096;
 
 // what only the mixer touches (the public part is Voice)
 struct VoiceState {
-    volatile bool ready = false; // channel set up (the stream thread only touches ready voices, under lock)
-    float appliedL = -1, appliedR = -1, appliedRate = -1;
+    // (fields largest first: no padding)
+    uint64_t framesDone = 0;     // streaming: frames of finished stream buffers
+    double pos = 0;              // software mixer: frames into the data / current stream chunk
+    uint64_t chunkStart = 0;
+    std::vector<int16_t> chunk;  // stream chunk (soft mixer)
     // streaming
     Decoder* dec = nullptr;
-    bool eof = false;
-    uint64_t framesDone = 0;     // frames of finished stream buffers
     int16_t* sbuf[kStreamBufs] = {nullptr, nullptr, nullptr};
     int sframes[kStreamBufs] = {0, 0, 0};
-    // software mixer
-    double pos = 0;              // frames into the data / current stream chunk
-    std::vector<int16_t> chunk;  // stream chunk (soft mixer)
+    float appliedL = -1, appliedR = -1, appliedRate = -1;
     int chunkFrames = 0;
-    uint64_t chunkStart = 0;
 #ifdef __3DS__
     ndspWaveBuf wb[kStreamBufs];
     LightLock lock;
 #endif
+    volatile bool ready = false; // channel set up (the stream thread only touches ready voices, under lock)
+    bool eof = false;
 };
 
 struct Mixer {
+    // (fields largest first: no padding)
     Voice voices[kVoices];
     VoiceState state[kVoices];
-    uint32_t serial = 0;
-    bool started = false;
-    bool ndsp = false;           // false: software mixer (PC, or 3DS without the DSP firmware)
-    bool paused = false, aptPaused = false;
     Stats stats;
     double statWindow = 0;
     uint64_t decodeTicks = 0;
+    uint32_t serial = 0;
 #ifdef __3DS__
     Thread thread = nullptr;
     LightEvent event;
-    volatile bool running = false;
     aptHookCookie hook;
+    volatile bool running = false;
 #endif
+    bool started = false;
+    bool ndsp = false;           // false: software mixer (PC, or 3DS without the DSP firmware)
+    bool paused = false, aptPaused = false;
 };
 
 Mixer& mixer() {

@@ -16,8 +16,8 @@ namespace {
 
 class Mp3Decoder : public Decoder {
 public:
+    bool open = false;  // (before mp3: fills the base's tail instead of padding after the 8-aligned decoder)
     drmp3 mp3;
-    bool open = false;
     ~Mp3Decoder() override {
         if (open) drmp3_uninit(&mp3);
     }

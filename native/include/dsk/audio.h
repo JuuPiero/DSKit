@@ -22,16 +22,17 @@ namespace audio {
 class Clip {
 public:
     enum Format : uint8_t { PCM16, PCM16Stream, OggVorbis, MP3 };
+    // (fields largest first: no padding)
     const char* name = "";
     const char* path = "";     // romfs:/ path of the data (resolved by dsk::platform)
+    // in-memory sample data (PCM16 interleaved; linear memory on the 3DS)
+    int16_t* data = nullptr;
+    uint32_t sampleRate = 44100;
+    uint32_t frameCount = 0;   // MP3: estimate until decoded
+    uint32_t dataFrames = 0;
     Format format = PCM16;
     uint8_t channelCount = 1;
     bool stream = false;
-    uint32_t sampleRate = 44100;
-    uint32_t frameCount = 0;   // MP3: estimate until decoded
-    // in-memory sample data (PCM16 interleaved; linear memory on the 3DS)
-    int16_t* data = nullptr;
-    uint32_t dataFrames = 0;
     bool loadAttempted = false;
 
     float length() const { return sampleRate ? (float)frameCount / (float)sampleRate : 0; }
@@ -74,18 +75,19 @@ void panGains(float x, float z, float& left, float& right);
 float distanceGain(float distance, float minDistance, float maxDistance);
 
 struct Voice {
-    bool active = false;
-    bool pending = false;        // waiting for its delay
-    float delayLeft = 0;
+    // (fields largest first: no padding)
     uint64_t owner = 0;          // the engine's key (entity, component...)
-    bool oneShot = false;
-    float volumeScale = 1;
     Clip* clip = nullptr;
+    float delayLeft = 0;
+    float volumeScale = 1;
+    float gainL = 0, gainR = 0, rate = 0;  // set by the engine, pushed to the channel by apply()
     int priority = 128;
     uint32_t serial = 0;         // start order (oldest = smallest)
-    bool loop = false;
-    float gainL = 0, gainR = 0, rate = 0;  // set by the engine, pushed to the channel by apply()
     uint32_t startOffset = 0;    // frames
+    bool active = false;
+    bool pending = false;        // waiting for its delay
+    bool oneShot = false;
+    bool loop = false;
     bool paused = false;         // this voice only (software mixer + DSP channel)
 };
 Voice& voice(int i);
