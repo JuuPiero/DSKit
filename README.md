@@ -30,7 +30,8 @@ native/     C++ biên dịch vào mọi app
   dsk/platform.h  thời gian, log debug, đọc file romfs (host: một thư mục), chụp màn hình BMP
   dsk/boot.h      boot log trên thẻ SD (DSK_BOOT_LOG) — chẩn đoán màn hình đen trên máy thật
   dsk/replay.h    input kịch bản cho test tự động
-  dsk/keydeck.h   bàn phím PC + touchpad trên màn hình dưới (trên InputDeck3DS; chỉ biên dịch khi app bật, `keydeckBuild`)
+  dsk/keydeck.h   bàn phím PC + touchpad trên màn hình dưới (trên InputDeck3DS; chỉ biên dịch khi app bật, `keydeckBuild`),
+                  TextEdit (sửa chữ có con trỏ, Telex), PromptBox (ô hiện chữ đang gõ cho màn trên), drawText (font 8x8 + dấu tiếng Việt)
   dsk/lang.h      runtime ngôn ngữ cho code do compiler sinh ra: String, Array, Map / Set, Ref, Function, Opt... (src/lang.cpp, `langSources`)
 tests/      test chạy trên PC bằng g++ (keydeck_test.cpp: lệnh build ở đầu file)
 bin/        makerom.exe, bannertool.exe (Windows)

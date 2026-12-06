@@ -1,7 +1,9 @@
 // DSKit - KeyDeck: a PC keyboard + touchpad overlay for the 3DS bottom screen, built on InputDeck3DS
 // (the sibling checkout `InputDeck3DS`). Engine-independent: the engine feeds the touch screen once per
 // frame, reads a PC-style input state (keys held / pressed / released, typed text, mouse) and draws two RGBA
-// images on the bottom screen (the toggle tab, and the panel while it is open).
+// images on the bottom screen (the toggle tab, and the panel while it is open). Text fields: TextEdit (a value +
+// caret edited by the panel's keys) and PromptBox (that value drawn as a box for the top screen); drawText draws
+// UTF-8 with the 8x8 console font, Vietnamese marks included.
 //
 // - A small tab hugs the border of the bottom screen. Tap it to open / close the panel; drag it to move it
 //   anywhere along the border (it snaps to the nearest edge).
@@ -14,6 +16,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <inputdeck/panel.h>
 
@@ -50,6 +53,21 @@ struct Image {
     int width = 0, height = 0;
     std::vector<uint8_t> rgba;
 };
+
+// An 8x8 bitmap font (MSB = left pixel, 8 bytes per glyph). defaultFont() = libctru's console font on the 3DS,
+// none on the PC (characters are drawn as boxes then)
+struct Font {
+    const uint8_t* glyphs = nullptr;
+    int first = 0, count = 0;
+};
+Font defaultFont();
+
+// UTF-8 text into an RGBA image (opaque pixels), one CharW x LineH cell per code point, the glyph at row
+// GlyphTop of its cell: Latin letters with circumflex / breve / horn / stroke and the five Vietnamese tones
+// get their marks drawn around the base glyph; other characters outside the font = '?'
+constexpr int CharW = 8, LineH = 16, GlyphTop = 6;
+void drawText(Image& img, int x, int y, std::string_view utf8, uint32_t rgb, const Font& font);
+size_t codePoints(std::string_view utf8);
 
 class Overlay {
 public:
@@ -102,9 +120,9 @@ public:
     float tabPosition() const;
     void setTabPosition(float along);
 
-    // 8x8 glyphs of the panel's labels (MSB = left pixel, 8 bytes per character); on the 3DS libctru's console
-    // font is used when none is given
-    void setFont(const uint8_t* glyphs, int first, int count);
+    // glyphs of the panel's labels (defaultFont() unless set)
+    void setFont(const Font& font) { font_ = font; }
+    const Font& font() const { return font_; }
 
 private:
     void moveTab(int x, int y);  // nearest edge, centred on the finger
@@ -121,8 +139,7 @@ private:
     int downX_ = 0, downY_ = 0;
     int edge_ = 2, center_ = 290;  // edge 0 top, 1 right, 2 bottom, 3 left; centre of the tab along it
     int tabX_ = 0, tabY_ = 0;
-    const uint8_t* glyphs_ = nullptr;
-    int glyphFirst_ = 0, glyphCount_ = 0;
+    Font font_;
     Image tab_, panelImg_;
     uint32_t tabVersion_ = 1, panelVersion_ = 0;
     // input state
@@ -132,6 +149,51 @@ private:
     int mouseDx_ = 0, mouseDy_ = 0, scrollX_ = 0, scrollY_ = 0;
     uint8_t mouseHeld_ = 0, mousePrev_ = 0, clickPulse_ = 0;
     bool dragging_ = false;
+};
+
+// One text value edited with the overlay's keys (a text field's editing session): a caret, Backspace / Delete,
+// Left / Right (code points), Home / End and Up / Down (lines), Enter, Escape, Telex at the caret in VI mode
+class TextEdit {
+public:
+    std::string text;
+    size_t caret = 0;        // byte offset, always on a code point boundary
+    int limit = 0;           // most code points, 0 = no limit
+    bool multiline = false;  // Enter types '\n' instead of submitting
+    // the characters the field accepts (content types); null = every printable character
+    bool (*accept)(const std::string& text, size_t caret, char c, void* user) = nullptr;
+    void* user = nullptr;
+
+    void reset(std::string value) { text = std::move(value); caret = text.size(); }
+
+    enum : unsigned { Changed = 1, Moved = 2, Submitted = 4, Cancelled = 8 };
+    // the overlay's key events of this frame (in order); stops at Submitted / Cancelled
+    unsigned apply(const Overlay& o);
+    // one key event (tests, other key sources)
+    unsigned key(const inputdeck::Event& e, bool vietnamese);
+};
+
+// The value being typed, drawn as a box for the top screen while the panel covers the bottom one (the field
+// itself may be under the panel; a blocking prompt has no field at all): a hint line and the value's line around
+// the caret (scrolled to keep it visible), Width x Height
+class PromptBox {
+public:
+    static constexpr int Width = 400, Height = 46;
+    PromptBox();
+    void setFont(const Font& f) { font_ = f; version_++; }
+    // repaints when anything shown changed
+    void set(std::string_view hint, const TextEdit& e, bool password);
+    const Image& image() const { return img_; }
+    uint32_t version() const { return version_; }
+
+private:
+    void draw(const TextEdit& e);
+    Font font_;
+    Image img_;
+    uint32_t version_ = 1;
+    std::string hint_, text_;
+    size_t caret_ = (size_t)-1;
+    bool password_ = false;
+    size_t scroll_ = 0;  // first code point shown on the value line
 };
 
 }  // namespace keydeck

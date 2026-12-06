@@ -89,5 +89,74 @@ int main() {
     check(codeFromName("W") == KeyW && codeFromName("KeyW") == KeyW && codeFromName("Alpha1") == Digit1, "names");
     check(codeFromName("Return") == Enter && codeFromName("LeftShift") == ShiftLeft && codeFromName("UpArrow") == ArrowUp, "Unity names");
     check(o.panelImage().width == 320 && o.panelVersion() > 0 && o.tabImage().rgba.size() == 36 * 36 * 4, "images");
+
+    // TextEdit: caret editing
+    using inputdeck::Event;
+    using inputdeck::EventType;
+    using inputdeck::Key;
+    auto ch = [](char c) { Event e; e.type = EventType::Key; e.key = Key::Character; e.character = c; return e; };
+    auto k = [](Key key) { Event e; e.type = EventType::Key; e.key = key; return e; };
+    TextEdit ed;
+    ed.reset("hllo");
+    ed.key(k(Key::Home), false);
+    ed.key(k(Key::Right), false);
+    check(ed.key(ch('e'), false) == TextEdit::Changed && ed.text == "hello" && ed.caret == 2, "insert at the caret");
+    ed.key(k(Key::End), false);
+    ed.key(k(Key::Backspace), false);
+    check(ed.text == "hell" && ed.caret == 4, "backspace");
+    ed.key(k(Key::Home), false);
+    ed.key(k(Key::Delete), false);
+    check(ed.text == "ell" && ed.caret == 0, "delete");
+    check(ed.key(k(Key::Enter), false) == TextEdit::Submitted && ed.key(k(Key::Escape), false) == TextEdit::Cancelled, "enter / escape");
+    // code points: "aé" + Left moves over the 2-byte é
+    ed.reset("a\xC3\xA9");
+    ed.key(k(Key::Left), false);
+    check(ed.caret == 1, "left over a code point");
+    // Telex at the caret: "viet" + caret after "vie" + 'e' -> "viêt"
+    ed.reset("viet");
+    ed.key(k(Key::Left), false);
+    ed.key(ch('e'), true);
+    check(ed.text == "vi\xC3\xAAt" && ed.caret == 4, "telex at the caret");
+    // limit + filter
+    ed.reset("ab");
+    ed.limit = 2;
+    check(ed.key(ch('c'), false) == 0 && ed.text == "ab", "character limit");
+    ed.limit = 0;
+    ed.accept = [](const std::string&, size_t, char c, void*) { return c >= '0' && c <= '9'; };
+    check(ed.key(ch('x'), false) == 0 && ed.key(ch('5'), false) == TextEdit::Changed && ed.text == "ab5", "filter");
+    ed.accept = nullptr;
+    // multi-line: Enter inserts, Up / Down keep the column
+    ed.multiline = true;
+    ed.reset("abc");
+    ed.key(k(Key::Enter), false);
+    ed.key(ch('x'), false);
+    ed.key(ch('y'), false);
+    check(ed.text == "abc\nxy", "newline");
+    ed.key(k(Key::Up), false);
+    check(ed.caret == 2, "up keeps the column");
+    ed.key(k(Key::Down), false);
+    check(ed.caret == 6, "down keeps the column");
+
+    // text drawing + prompt box
+    check(codePoints("vi\xE1\xBB\x87t") == 4, "code points");
+    Image img;
+    img.width = 64;
+    img.height = LineH;
+    img.rgba.assign(64 * LineH * 4, 0);
+    drawText(img, 0, 0, "\xE1\xBB\x87", 0xffffff, Font());  // ệ: box + circumflex + dot below
+    int marks = 0;
+    for (int y = 0; y < GlyphTop + 3; y++)
+        for (int x = 0; x < 8; x++) marks += img.rgba[(y * 64 + x) * 4 + 3] != 0;
+    check(marks >= 4, "Vietnamese marks drawn above the glyph");
+    PromptBox box;
+    ed.multiline = false;
+    ed.reset("hello");
+    box.set("Name", ed, false);
+    uint32_t v = box.version();
+    box.set("Name", ed, false);
+    check(box.version() == v, "prompt repaints only on change");
+    ed.key(k(Key::Left), false);
+    box.set("Name", ed, false);
+    check(box.version() != v && box.image().width == PromptBox::Width, "prompt follows the caret");
     std::puts("keydeck tests passed");
 }
