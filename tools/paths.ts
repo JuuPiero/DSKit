@@ -14,6 +14,8 @@ export interface DSKitPaths {
   nativeInclude: string;
   /** every runtime source an app compiles (platform, boot diagnostics, scripted input) */
   nativeSources: string[];
+  /** dsk/lang.h support (strings, number formatting): apps running code of the TypeScript compiler on dsk::'s language runtime */
+  langSources: string[];
 }
 
 export function dskitPaths(root: string): DSKitPaths {
@@ -23,6 +25,7 @@ export function dskitPaths(root: string): DSKitPaths {
     bin: path.join(root, 'bin'),
     nativeInclude: path.join(root, 'native', 'include'),
     nativeSources: ['platform.cpp', 'boot.cpp', 'replay.cpp'].map((f) => path.join(src, f)),
+    langSources: [path.join(src, 'lang.cpp')],
   };
 }
 

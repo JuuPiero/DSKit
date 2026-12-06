@@ -23,6 +23,15 @@ Drawing is in the sibling libraries ThreeDS / TwoDS / Opengl3DS (`F:\Workspace\S
   every 3DS call is behind `#ifdef __3DS__` with a host fallback.
 
 ## The compiler (compiler/)
+- JavaScript built-ins (Math, Number, String, arrays, Map / Set, typed arrays) are `LIB_API` (libapi.ts): engines
+  spread it into their API table and add Math.random / console.* themselves. C++ names inside entries are
+  spelled with `NS` at call time (a leading `~` in `sfn` names), never at module load (the profile is built
+  before `configureRuntime`).
+- native/include/dsk/lang.h = the language runtime generated code needs, namespace `dsk` (forked from
+  PiaNative script.h; Pia still has its own copy). An engine runtime pulls it into its namespace
+  (`namespace e { using namespace ::dsk; namespace rt { using namespace ::dsk::rt; } }`) and keeps the DSKit
+  names `dskCast_` / `dskObject_` / `DSK_STR` in its profile. Engine values print through an ADL
+  `dskAppend(StrBuf&, const T&)`, objects through a member `dskDescribe_(StrBuf&) const`.
 - `TsCppCompiler` is the language half of an engine's TypeScript → C++ compiler (PiaEngine: pia2cpp =
   `Pia2Cpp extends TsCppCompiler` in com.pia.3ds Build/pia2cpp/compiler.ts). Engine facts come from the
   `EngineProfile` (API table, values / handles, script bases, lifecycle, decorators, macros, runtime names,

@@ -25,10 +25,12 @@ compiler/   trình biên dịch TypeScript → C++ (TypeScript compiler API, ki�
   records.ts    object literal của interface "record" → class
   types.ts      mô hình kiểu C++ (CType), namespace runtime cấu hình được (configureRuntime)
   native.ts     đọc header C++ của runtime: member chưa có bảng API được nối tự động tới hàm cùng tên
+  libapi.ts     bảng API của thư viện JavaScript (Math, Number, String, mảng, Map / Set, typed array): engine trải `LIB_API` vào bảng của mình
 native/     C++ biên dịch vào mọi app
   dsk/platform.h  thời gian, log debug, đọc file romfs (host: một thư mục), chụp màn hình BMP
   dsk/boot.h      boot log trên thẻ SD (DSK_BOOT_LOG) — chẩn đoán màn hình đen trên máy thật
   dsk/replay.h    input kịch bản cho test tự động
+  dsk/lang.h      runtime ngôn ngữ cho code do compiler sinh ra: String, Array, Map / Set, Ref, Function, Opt... (src/lang.cpp, `langSources`)
 bin/        makerom.exe, bannertool.exe (Windows)
 docs/       hardware-rules.md
 ```
