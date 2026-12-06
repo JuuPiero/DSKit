@@ -22,6 +22,22 @@ Drawing is in the sibling libraries ThreeDS / TwoDS / Opengl3DS (`F:\Workspace\S
   `dsk`. Keep it free of engine headers. Host builds (tests on the PC with g++) must compile it too:
   every 3DS call is behind `#ifdef __3DS__` with a host fallback.
 
+## The compiler (compiler/)
+- `TsCppCompiler` is the language half of an engine's TypeScript → C++ compiler (PiaEngine: pia2cpp =
+  `Pia2Cpp extends TsCppCompiler` in com.pia.3ds Build/pia2cpp/compiler.ts). Engine facts come from the
+  `EngineProfile` (API table, values / handles, script bases, lifecycle, decorators, macros, runtime names,
+  includes) and overridable hooks (`mapEngineType`, `engineFieldType`, `coerceEngine`, `engineArgConv`,
+  `engineTypeRefExpr`, `behaviourMembers`, `behaviourRegistration`, `unsupportedEngineType`). Never add an
+  engine's class name here: extend the profile or add a hook.
+- Generated runtime names go through `NS` / `STR_MACRO` / `CAST` / `OBJECT_MEMBER` / `EVENT_CLASS`
+  (types.ts, set by `configureRuntime` in the compiler constructor — module state, one compilation at a time)
+  and the lowering names through `LOWERING` (lower.ts).
+- A change must keep PiaEngine's generated C++ byte-identical unless intended: dump its fixtures before / after
+  (com.pia.3ds Tests~/tools/pia2cpp-run.ts with PIA2CPP_PROJECT / PIA2CPP_OUT, with and without PIA2CPP_DUMP),
+  diff, then run its pia2cpp.test.ts (core vs generated C++ field by field).
+- `import type * as TS from 'typescript'` only (type position): the consumer passes its own `ts` module
+  (CompileOptions.ts) and maps `typescript` in its tsconfig paths.
+
 ## Checks after a change
 - Typecheck through a consumer (`npx tsc -p tsconfig.json --noEmit` in PiaEngine / Undot).
 - PiaEngine: `node scripts/test-core.mjs "pia-packages/com.pia.3ds/Tests~/t3x.test.ts"` (t3x vs tex3ds),

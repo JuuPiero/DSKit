@@ -1,6 +1,6 @@
 # DSKit
 
-Bộ công cụ dùng chung cho **build target Nintendo 3DS** của các engine viết bằng TypeScript (PiaEngine — `com.pia.3ds`, Undot — plugin `Nintendo3DS`). DSKit chứa phần không phụ thuộc engine: build native bằng devkitARM, xử lý texture cho PICA, đóng gói `.3dsx` / `.cia`, bake shader, font atlas, input kịch bản cho test, chạy Citra tự động, và một lớp runtime C++ nhỏ (platform, boot log, replay input).
+Bộ công cụ dùng chung cho **build target Nintendo 3DS** của các engine viết bằng TypeScript (PiaEngine — `com.pia.3ds`, Undot — plugin `Nintendo3DS`). DSKit chứa phần không phụ thuộc engine: **trình biên dịch TypeScript → C++** (script của game chạy native, không có JS engine), build native bằng devkitARM, xử lý texture cho PICA, đóng gói `.3dsx` / `.cia`, bake shader, font atlas, input kịch bản cho test, chạy Citra tự động, và một lớp runtime C++ nhỏ (platform, boot log, replay input).
 
 Phần vẽ nằm ở các thư viện anh em: **ThreeDS** (3D, API giống three.js), **TwoDS** (2D, giống PixiJS), **Opengl3DS** (OpenGL trên citro3d). DSKit không vẽ gì.
 
@@ -18,6 +18,13 @@ tools/      TypeScript (Node) — được bundle vào code build của engine
   fonts.ts      đọc TrueType + rasterize glyph atlas
   replay.ts     chuỗi input kịch bản → file đọc bởi native/src/replay.cpp
   citra.ts      chạy .3dsx trong Citra portable, lấy log + ảnh chụp
+compiler/   trình biên dịch TypeScript → C++ (TypeScript compiler API, kiểu đầy đủ)
+  compiler.ts   TsCppCompiler: câu lệnh, biểu thức, class / interface / generic, closure, coroutine / async,
+                JSON, regex, bảng reflection; mọi thứ của engine đến từ EngineProfile + các hook của lớp con
+  lower.ts      viết lại mẫu TypeScript ngoài tập con (destructuring, object module, kiểu ẩn danh...)
+  records.ts    object literal của interface "record" → class
+  types.ts      mô hình kiểu C++ (CType), namespace runtime cấu hình được (configureRuntime)
+  native.ts     đọc header C++ của runtime: member chưa có bảng API được nối tự động tới hàm cùng tên
 native/     C++ biên dịch vào mọi app
   dsk/platform.h  thời gian, log debug, đọc file romfs (host: một thư mục), chụp màn hình BMP
   dsk/boot.h      boot log trên thẻ SD (DSK_BOOT_LOG) — chẩn đoán màn hình đen trên máy thật
@@ -31,7 +38,12 @@ docs/       hardware-rules.md
 1. tsconfig của engine: `"paths": { "@dskit/*": ["../../Source/DSKit/*"] }` (đường dẫn tới checkout này; có thể liệt kê nhiều chỗ). esbuild đọc cùng mapping đó và bundle DSKit vào code build.
 2. Code build import `@dskit/tools/native`, `@dskit/tools/paths`... DSKit không tự biết thư mục của mình (code đã bị bundle): engine truyền đường dẫn DSKit nó tìm được (`resolveLibraries`: option → biến môi trường → thư mục anh em `<workspace>/Source/DSKit`).
 3. Native: thêm `dskitPaths(root).nativeInclude` vào include và `nativeSources` vào danh sách source.
-4. Tuỳ chọn build nên có: boot log (`DSK_BOOT_LOG`), linear heap (`linearHeapSource`), input kịch bản, thoát sau N frame + chụp màn hình (cho test).
+4. Script: tạo lớp con của `TsCppCompiler` (`@dskit/compiler/compiler`) với một `EngineProfile` — bảng API
+   (`Owner.member` → C++), kiểu value / handle của engine, lớp script gốc + lifecycle, decorator của field,
+   macro đăng ký, namespace C++ của runtime. Runtime C++ của engine cung cấp các kiểu ngôn ngữ (String, Array,
+   Map, Ref, Function, Json...) trong namespace đó. tsconfig của engine cần thêm `"typescript": [<đường dẫn tới
+   typescript.d.ts của engine>]` (DSKit không có node_modules).
+5. Tuỳ chọn build nên có: boot log (`DSK_BOOT_LOG`), linear heap (`linearHeapSource`), input kịch bản, thoát sau N frame + chụp màn hình (cho test).
 
 ## Yêu cầu
 
