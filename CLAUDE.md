@@ -1,0 +1,31 @@
+# DSKit — notes for Claude
+
+Shared, engine-independent half of the Nintendo 3DS build targets of the owner's TypeScript engines:
+PiaEngine (`F:\Workspace\ts\PiaEngine\pia-packages\com.pia.3ds`) and Undot (`E:\Workspace\ts\Undot\plugins\Nintendo3DS`).
+Drawing is in the sibling libraries ThreeDS / TwoDS / Opengl3DS (`F:\Workspace\Source\*`); DSKit never draws.
+
+## Working with the owner
+- Reply in Vietnamese. README.md is Vietnamese; code comments, CLAUDE.md and docs/ are English.
+- Local commits only (no remote). Never push.
+- **Read docs/hardware-rules.md before touching any native code or GPU-facing tool**: Citra does not
+  validate PICA state; violations show as a black screen on a real 3DS only.
+
+## How consumers use it
+- TypeScript in `tools/` is bundled into each engine's build code: consumers map `@dskit/*` in their
+  tsconfig (esbuild 0.28 honours tsconfig `paths` even with `packages: 'external'`). So DSKit code
+  can't locate itself through `import.meta.url` — every function that needs a DSKit file takes the
+  root (`dskitPaths(root)`). DSKit has no node_modules: never import npm packages here (sharp is passed
+  in by the consumer, typed loosely as `Sharp`).
+- `tools/` must stay engine-neutral: no Pia / Undot names, formats or paths. Engine-specific choices
+  are parameters (romfs paths, CIA title / product code, built-in texture pixels via `builtinPixels`).
+- Native code (`native/`) is compiled into every app by the consumer (`nativeSources`), namespace
+  `dsk`. Keep it free of engine headers. Host builds (tests on the PC with g++) must compile it too:
+  every 3DS call is behind `#ifdef __3DS__` with a host fallback.
+
+## Checks after a change
+- Typecheck through a consumer (`npx tsc -p tsconfig.json --noEmit` in PiaEngine / Undot).
+- PiaEngine: `node scripts/test-core.mjs "pia-packages/com.pia.3ds/Tests~/t3x.test.ts"` (t3x vs tex3ds),
+  `pia2cpp.test.ts` / `convert.test.ts` (host builds with dsk/platform), a real `--target 3ds` build of a
+  sample run with tools/citra.ts (screenshot + boot log in the portable Citra's user/sdmc).
+- Undot: its plugin's tests (plugins/Nintendo3DS/Tests).
+- Behaviour changes of `buildNative` flags invalidate every consumer's object cache (flags are the key).

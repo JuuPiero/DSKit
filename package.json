@@ -1,0 +1,6 @@
+{
+  "name": "dskit",
+  "private": true,
+  "type": "module",
+  "description": "Shared Nintendo 3DS build tools + native platform layer for TypeScript engines (PiaEngine, Undot)"
+}

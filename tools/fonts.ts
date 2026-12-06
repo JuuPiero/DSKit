@@ -7,7 +7,7 @@
  *  - `rasterizeGlyph`: exact-area scanline coverage of the flattened outline (non-zero winding,
  *    the accumulation method of font-rs), no hinting; bold = coverage dilated horizontally.
  *  - `bakeFont`: packs the glyphs of a character set into a power-of-two atlas (shelves), white
- *    + alpha = coverage (shipped as an LA8 .t3x), with Pia's metrics: the em size is the CSS font
+ *    + alpha = coverage (shipped as an LA8 .t3x), with CSS-like metrics: the em size is the font
  *    size (`fontSize` px = unitsPerEm), ascent / descent from hhea.
  * Sizes are what a Text needs on screen (font size × Canvas Scaler scale for UI, world size × camera
  * pixels per unit for TextRenderer), snapped to `FONT_SIZES`; the runtime scales the nearest one.
