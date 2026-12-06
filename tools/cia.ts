@@ -54,8 +54,10 @@ export async function packageCia(o: {
   icon: string;
   output: string;
   uniqueId: string;
-  /** sharp's default export (the consumer's copy) */
-  sharp: (input?: any, options?: any) => any;
+  /** sharp's default export (the consumer's copy): composes the banner from `icon` */
+  sharp?: (input?: any, options?: any) => any;
+  /** a ready 256 x 128 banner PNG (consumers without sharp); wins over composing one with sharp */
+  bannerImage?: string;
 }): Promise<void> {
   const cwd = path.dirname(o.romfsDir);
   const stage = path.join(cwd, 'cia');
@@ -84,9 +86,12 @@ Option:
   const wave = path.join(stage, 'banner.wav');
   const banner = path.join(stage, 'banner.bnr');
   const cia = path.join(stage, 'app.cia');
-  const icon = await o.sharp(o.icon).resize(96, 96, { kernel: 'nearest' }).png().toBuffer();
-  await o.sharp({ create: { width: 256, height: 128, channels: 3, background: '#20252e' } })
-    .composite([{ input: icon }]).png().toFile(image);
+  if (o.bannerImage) fs.copyFileSync(o.bannerImage, image);
+  else if (o.sharp) {
+    const icon = await o.sharp(o.icon).resize(96, 96, { kernel: 'nearest' }).png().toBuffer();
+    await o.sharp({ create: { width: 256, height: 128, channels: 3, background: '#20252e' } })
+      .composite([{ input: icon }]).png().toFile(image);
+  } else throw new Error('packageCia: pass bannerImage or sharp');
   fs.writeFileSync(wave, silentWav());
   const options = { cwd, windowsHide: true };
   await run(tool('bannertool'), ['makebanner', '-i', image, '-a', wave, '-o', banner], options);

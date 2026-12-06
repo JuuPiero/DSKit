@@ -13,7 +13,7 @@ tools/      TypeScript (Node) — được bundle vào code build của engine
   native.ts     build devkitARM: cache object (-MMD), thư viện bên thứ ba thành .a, link, smdhtool + 3dsxtool
   paths.ts      tìm DSKit / ThreeDS / TwoDS / Opengl3DS, thư viện + thứ tự link theo pipeline 2D / 3D
   textures.ts   ảnh → .t3x (giới hạn PICA, lũy thừa 2, cache), t3x.ts = ghi .t3x + LZ11 trong tiến trình
-  cia.ts        đóng gói .cia (makerom + bannertool trong bin/)
+  cia.ts        đóng gói .cia (makerom + bannertool trong bin/); banner ghép từ icon bằng sharp của engine, hoặc PNG 256 x 128 có sẵn (`bannerImage`)
   bake.ts       bake GLSL cho PICA (threeds-glsl + glsl2pica --bake)
   fonts.ts      đọc TrueType + rasterize glyph atlas
   replay.ts     chuỗi input kịch bản → file đọc bởi native/src/replay.cpp
