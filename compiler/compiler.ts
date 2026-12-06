@@ -161,9 +161,12 @@ export interface EngineProfile {
   serializeUndecorated: boolean;
   /** script macros of the class declaration / registration (`<script>(Name)`, `<scriptBase>(Name, Base)`, `<register>(Name)`) */
   macros: { script: string; scriptBase: string; register: string };
-  /** lifecycle messages (no parameters) and messages with one argument (name → its C++ type, passed by const reference) */
+  /**
+   * lifecycle messages (no parameters) and messages with arguments (name → the C++ type of its argument, or of each
+   * argument in order; runtime classes are passed by const reference)
+   */
   lifecycle: string[];
-  messageArgs: Record<string, string>;
+  messageArgs: Record<string, string | string[]>;
   /** where scripts initialize themselves, for messages ('awake / start') */
   initMethods: string;
   /** script methods only the editor calls (not compiled) / messages the native runtime never sends (warned) */
@@ -1327,8 +1330,11 @@ export class TsCppCompiler {
     const arg = this.profile.messageArgs[m.name];
     if (!arg) return '';
     // a number (UE Tick(DeltaSeconds)): by value; an engine object (Pia onCollisionEnter(Collision)): <ns>Arg by const reference
-    if (PRIMITIVE_MESSAGE_ARGS.has(arg)) return `${arg}${m.params[0] ? ' ' + m.params[0].cpp : ''}`;
-    return `const ${NS}${arg}&${m.params[0] ? ' ' + m.params[0].cpp : ''}`;
+    const one = (a: string, i: number) => {
+      const name = m.params[i] ? ' ' + m.params[i].cpp : '';
+      return PRIMITIVE_MESSAGE_ARGS.has(a) ? `${a}${name}` : `const ${NS}${a}&${name}`;
+    };
+    return Array.isArray(arg) ? arg.map(one).join(', ') : one(arg, 0);
   }
 
   protected methodInfo(node: TS.MethodDeclaration | TS.FunctionDeclaration, name: string, ci: ClassInfo | null): MethodInfo | null {
@@ -1353,13 +1359,18 @@ export class TsCppCompiler {
     if (lifecycle && kind === 'gen') this.error(node.name ?? node, `${name}() as a generator is not supported: call this.startCoroutine(...) from ${name}() instead`);
     const arg = this.profile.messageArgs[name];
     if (lifecycle && arg) {
-      // messages with an argument: (other) or no parameter; the override takes `const <ns><Arg>&`
+      // messages with arguments: (other) or no parameter; an engine object is taken as `const <ns><Arg>&`
       if (kind !== 'normal') this.error(node.name ?? node, `${name}() must be a plain method (no async / generator)`);
-      if (params.length > 1) this.error(node.parameters[1], `${name}() takes one parameter (${arg})`);
-      const argOk = (t: CType) => (PRIMITIVE_MESSAGE_ARGS.has(arg) ? (arg === 'bool' ? t.k === 'bool' : isNumeric(t)) : t.k === 'handle' && t.name === arg);
-      if (params[0] && !argOk(params[0].t) && params[0].t.k !== 'error') this.error(node.parameters[0], `${name}(): the parameter is a ${PRIMITIVE_MESSAGE_ARGS.has(arg) ? (arg === 'bool' ? 'boolean' : 'number') : arg}`);
-      // a number parameter is passed as the C++ type of the base's virtual (float / int32_t)
-      if (params[0] && PRIMITIVE_MESSAGE_ARGS.has(arg) && arg !== 'bool') params[0].t = arg === 'float' || arg === 'double' ? T.float : T.int;
+      const args = Array.isArray(arg) ? arg : [arg];
+      if (params.length > args.length) this.error(node.parameters[args.length], `${name}() takes ${args.length === 1 ? 'one parameter' : `${args.length} parameters`} (${args.join(', ')})`);
+      args.forEach((a, i) => {
+        const p = params[i];
+        if (!p) return;
+        const argOk = (t: CType) => (PRIMITIVE_MESSAGE_ARGS.has(a) ? (a === 'bool' ? t.k === 'bool' : isNumeric(t)) : t.k === 'handle' && t.name === a);
+        if (!argOk(p.t) && p.t.k !== 'error') this.error(node.parameters[i], `${name}(): ${args.length > 1 ? `parameter ${i + 1}` : 'the parameter'} is a ${PRIMITIVE_MESSAGE_ARGS.has(a) ? (a === 'bool' ? 'boolean' : 'number') : a}`);
+        // a number parameter is passed as the C++ type of the base's virtual (float / int32_t)
+        if (PRIMITIVE_MESSAGE_ARGS.has(a) && a !== 'bool') p.t = a === 'float' || a === 'double' ? T.float : T.int;
+      });
     } else if (lifecycle && params.length) this.error(node.name ?? node, `${name}() takes no parameters`);
     if (tparams.length && kind !== 'normal') this.error(node.name ?? node, 'generic generator / async methods are not supported');
     if (tparams.length && lifecycle) this.error(node.name ?? node, `${name}() cannot be generic`);
