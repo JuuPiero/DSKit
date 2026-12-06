@@ -30,7 +30,9 @@ native/     C++ biên dịch vào mọi app
   dsk/platform.h  thời gian, log debug, đọc file romfs (host: một thư mục), chụp màn hình BMP
   dsk/boot.h      boot log trên thẻ SD (DSK_BOOT_LOG) — chẩn đoán màn hình đen trên máy thật
   dsk/replay.h    input kịch bản cho test tự động
+  dsk/keydeck.h   bàn phím PC + touchpad trên màn hình dưới (trên InputDeck3DS; chỉ biên dịch khi app bật, `keydeckBuild`)
   dsk/lang.h      runtime ngôn ngữ cho code do compiler sinh ra: String, Array, Map / Set, Ref, Function, Opt... (src/lang.cpp, `langSources`)
+tests/      test chạy trên PC bằng g++ (keydeck_test.cpp: lệnh build ở đầu file)
 bin/        makerom.exe, bannertool.exe (Windows)
 docs/       hardware-rules.md
 ```
@@ -45,7 +47,11 @@ docs/       hardware-rules.md
    macro đăng ký, namespace C++ của runtime. Runtime C++ của engine cung cấp các kiểu ngôn ngữ (String, Array,
    Map, Ref, Function, Json...) trong namespace đó. tsconfig của engine cần thêm `"typescript": [<đường dẫn tới
    typescript.d.ts của engine>]` (DSKit không có node_modules).
-5. Tuỳ chọn build nên có: boot log (`DSK_BOOT_LOG`), linear heap (`linearHeapSource`), input kịch bản, thoát sau N frame + chụp màn hình (cho test).
+5. Bàn phím PC trên màn hình dưới (tuỳ chọn): `keydeckBuild(libs)` trả về source + include (cần checkout
+   `InputDeck3DS` cạnh DSKit hoặc `libs.inputdeck`). Mỗi frame gọi `Overlay::update(touching, x, y, ms)` trước khi
+   engine xử lý chạm (true = chạm thuộc bàn phím), đọc phím / chữ / chuột, và vẽ `tabImage()` / `panelImage()`
+   sau cùng trên màn hình dưới (tải lại texture khi `tabVersion` / `panelVersion` đổi; texture nên là lũy thừa 2).
+6. Tuỳ chọn build nên có: boot log (`DSK_BOOT_LOG`), linear heap (`linearHeapSource`), input kịch bản, thoát sau N frame + chụp màn hình (cho test).
 
 ## Yêu cầu
 

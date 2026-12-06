@@ -3,6 +3,7 @@
  * is bundled into the consumer's build code (tsconfig path `@dskit/*`), so it can't find its own folder
  * from `import.meta.url`: consumers pass the root they resolved (option / env / sibling guess).
  */
+import fs from 'node:fs';
 import path from 'node:path';
 import { type PrebuiltLib, findSibling } from './native';
 
@@ -35,6 +36,8 @@ export interface Libraries {
   threeds: string;
   twods: string;
   opengl3ds: string;
+  /** InputDeck3DS (keyboard / touchpad panel), only needed by apps using dsk/keydeck.h */
+  inputdeck: string;
 }
 
 /**
@@ -48,6 +51,20 @@ export function resolveLibraries(from: string, given: Partial<Libraries> = {}, e
     threeds: given.threeds || find('ThreeDS'),
     twods: given.twods || find('TwoDS'),
     opengl3ds: given.opengl3ds || find('Opengl3DS'),
+    inputdeck: given.inputdeck || find('InputDeck3DS'),
+  };
+}
+
+/**
+ * The KeyDeck overlay (dsk/keydeck.h: PC keyboard + touchpad on the bottom screen): DSKit's source + InputDeck3DS's
+ * sources and include folder. Throws when the InputDeck3DS checkout is missing.
+ */
+export function keydeckBuild(libs: Libraries): { sources: string[]; includeDirs: string[] } {
+  const panel = path.join(libs.inputdeck, 'source', 'panel.cpp');
+  if (!fs.existsSync(panel)) throw new Error(`KeyDeck needs the InputDeck3DS checkout (looked in ${libs.inputdeck}): set its folder in the build options or put it next to DSKit`);
+  return {
+    sources: [path.join(libs.dskit, 'native', 'src', 'keydeck.cpp'), ...['panel.cpp', 'framebuffer.cpp', 'telex.cpp'].map((f) => path.join(libs.inputdeck, 'source', f))],
+    includeDirs: [path.join(libs.inputdeck, 'include')],
   };
 }
 

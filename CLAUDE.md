@@ -47,6 +47,11 @@ Drawing is in the sibling libraries ThreeDS / TwoDS / Opengl3DS (`F:\Workspace\S
 - `import type * as TS from 'typescript'` only (type position): the consumer passes its own `ts` module
   (CompileOptions.ts) and maps `typescript` in its tsconfig paths.
 
+- KeyDeck (`native/include/dsk/keydeck.h`, `src/keydeck.cpp`): wraps the owner's InputDeck3DS `inputdeck::Panel`
+  (sibling checkout, found by `resolveLibraries` → `inputdeck`); compiled only by apps that enable it (`keydeckBuild`),
+  not part of `nativeSources`. InputDeck3DS is the owner's repo: report changes there, never commit them.
+  Host test: `tests/keydeck_test.cpp` (build command in its header).
+
 ## Checks after a change
 - Typecheck through a consumer (`npx tsc -p tsconfig.json --noEmit` in PiaEngine / Undot).
 - PiaEngine: `node scripts/test-core.mjs "pia-packages/com.pia.3ds/Tests~/t3x.test.ts"` (t3x vs tex3ds),
