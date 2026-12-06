@@ -30,6 +30,26 @@ export function dskitPaths(root: string): DSKitPaths {
   };
 }
 
+/**
+ * Bullet Physics 2.89 (native/third_party/bullet, zlib license) as a static library for `buildNative({ libs })`, plus
+ * its include folder (`#include <btBulletDynamicsCommon.h>`, a system include: Bullet's own warnings stay quiet).
+ * Shared by the engines' 3D physics; `name` = the cached archive's name.
+ */
+export function bulletLibrary(root: string, name = 'dsk_bullet'): { lib: { name: string; sources: string[]; flags: string[] }; includeDir: string } {
+  const src = path.join(root, 'native', 'third_party', 'bullet', 'src').split(path.sep).join('/');
+  const sources: string[] = [];
+  const walk = (d: string) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const f = `${d}/${e.name}`;
+      if (e.isDirectory()) walk(f);
+      else if (e.name.endsWith('.cpp')) sources.push(f);
+    }
+  };
+  if (fs.existsSync(src)) walk(src);
+  sources.sort();
+  return { lib: { name, sources, flags: ['-std=gnu++17', '-fno-rtti', '-fno-exceptions', `-I${src}`] }, includeDir: src };
+}
+
 /** Folders of the sibling library checkouts. */
 export interface Libraries {
   dskit: string;
