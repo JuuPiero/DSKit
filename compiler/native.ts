@@ -1,9 +1,9 @@
 /**
  * An index of the native runtime's C++ API (`<top>.h` + the headers of the folder `<top>/`) — classes and their
- * public member functions (name, argument counts, parameter types, static). The compiler maps an engine member
- * without a hand-written API entry to a native member function of the same name (properties: `name()` /
- * `setName(v)`), so a native implementation that follows TypeScript's names needs no API table entry
- * (compiler.ts `autoEntry`).
+ * public member functions (name, argument counts, parameter types, static) and data members. The compiler maps an
+ * engine member without a hand-written API entry to a native member function of the same name (properties: `name()` /
+ * `setName(v)`, else a public data member of that name), so a native implementation that follows TypeScript's names
+ * needs no API table entry (compiler.ts `autoEntry`).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,6 +22,8 @@ export interface NativeClass {
   name: string;
   bases: string[];
   methods: Map<string, NativeMethod[]>;
+  /** public non-static data members: name → type text */
+  fields: Map<string, string>;
   file: string;
 }
 
@@ -131,7 +133,7 @@ function parseHeader(raw: string, file: string, out: Map<string, NativeClass>): 
     let bt = baseText ?? '';
     for (let prev = ''; prev !== bt; ) [prev, bt] = [bt, bt.replace(/<[^<>]*>/g, '')];
     const bases = bt.split(',').map((b) => b.replace(/\b(public|protected|private|virtual)\b/g, '').trim()).filter(Boolean);
-    const cls: NativeClass = { name, bases, methods: new Map(), file };
+    const cls: NativeClass = { name, bases, methods: new Map(), fields: new Map(), file };
     // the class body at depth 0 (nested bodies — inline functions, nested types — blanked to `;`)
     let body = '';
     let depth = 0;
@@ -156,7 +158,22 @@ function parseHeader(raw: string, file: string, out: Map<string, NativeClass>): 
       seg = seg.replace(/^\s*(?:[A-Z][A-Z0-9_]+\s*\([^()]*\)\s*)+/, '').replace(/\s+/g, ' ').trim();
       if (!seg || /\b(operator|typedef|using|friend|template)\b/.test(seg) || seg.startsWith('~')) continue;
       const fm = /^(.*?)\b([A-Za-z_]\w*)\s*\((.*)\)\s*(?:const)?\s*(?:noexcept)?\s*(?:override|final)?\s*(?:=\s*(?:0|default|delete))?$/.exec(seg);
-      if (!fm) continue;
+      if (!fm) {
+        // a data member (`float Speed = 1`, `FVector A, B`; brace initializers are blanked): every declarator
+        if (/[()]|\b(static|enum|class|struct|union|constexpr)\b/.test(seg)) continue;
+        const decls = splitTop(seg);
+        // (the type stops before `=`: `bool b = false` is the member `b`, not `false`)
+        const first = /^([^=]*[^=\s])\s+([A-Za-z_]\w*)\s*(?:=.*)?$/s.exec(decls[0] ?? '');
+        if (!first || /[[\]]/.test(decls[0])) continue;
+        const type = first[1].replace(/\bmutable\b/, '').trim();
+        if (!/^[A-Za-z_:][\w:<>, *&]*$/.test(type)) continue;
+        cls.fields.set(first[2], type);
+        for (const d of decls.slice(1)) {
+          const n = /^([A-Za-z_]\w*)\s*(?:=.*)?$/s.exec(d);
+          if (n) cls.fields.set(n[1], type);
+        }
+        continue;
+      }
       const [, retRaw, fname, paramText] = fm;
       if (fname === name || !retRaw.trim() || /[=(]/.test(retRaw)) continue; // constructors, initializers
       const isStatic = /\bstatic\b/.test(retRaw);
@@ -170,6 +187,14 @@ function parseHeader(raw: string, file: string, out: Map<string, NativeClass>): 
     }
     out.set(name, cls);
   }
+}
+
+/** The type of the public data member `name` of `cls` or of its bases (undefined when there is none). */
+export function nativeField(index: Map<string, NativeClass>, cls: string, name: string, seen = new Set<string>()): string | undefined {
+  const c = index.get(cls);
+  if (!c || seen.has(cls)) return undefined;
+  seen.add(cls);
+  return c.fields.get(name) ?? c.bases.map((b) => nativeField(index, b, name, seen)).find((t) => t !== undefined);
 }
 
 /** The public member functions named `name` of `cls` and its bases. */

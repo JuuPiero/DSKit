@@ -16,7 +16,7 @@
  */
 import { transformRecords } from './records';
 import { configureLowering, LOWERING, lowerAwaits, lowerObjectDefaults, lowerDestructuring, lowerMethodObjects, lowerModuleObjects, lowerShapes, shapesFileOf } from './lower';
-import { type NativeMethod, nativeIndex, nativeMethods } from './native';
+import { type NativeMethod, nativeField, nativeIndex, nativeMethods } from './native';
 import type * as TS from 'typescript';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1708,7 +1708,11 @@ export class TsCppCompiler {
     this.fn = ctx;
     const init = d.initializer ? this.coerce(this.expr(d.initializer, v.t), v.t, d.initializer) : zeroValue(v.t);
     this.fn = prev;
-    const constQ = v.isConst && (v.t.k === 'float' || v.t.k === 'int' || v.t.k === 'bool' || v.t.k === 'value' || v.t.k === 'string' || v.t.k === 'enum') ? 'const ' : '';
+    // a `const` value object that code changes in place (`const Scratch = new FVector()` + `Scratch.Set(...)`: the binding
+    // is const in TypeScript, the object is not) stays mutable in C++
+    const sym = ts.isIdentifier(d.name) ? this.checker.getSymbolAtLocation(d.name) : undefined;
+    const mutated = v.t.k === 'value' && !!sym && this.program.getSourceFiles().some((sf) => this.isProjectFile(sf) && this.mutatesInPlace(sf, sym));
+    const constQ = v.isConst && !mutated && (v.t.k === 'float' || v.t.k === 'int' || v.t.k === 'bool' || v.t.k === 'value' || v.t.k === 'string' || v.t.k === 'enum') ? 'const ' : '';
     const local = cppIdent(v.name);
     this.protos.push({ m: v.module, text: `extern ${constQ}${cppType(v.t)} ${local};` });
     this.varDefs.push(`namespace game { namespace ${v.module.nsName} { ${constQ}${cppType(v.t)} ${local} = ${init}; } }`);
@@ -3767,6 +3771,14 @@ export class TsCppCompiler {
           };
           // compound assignments (+=) need both
           if (!entry.get && entry.set) entry.get = (c) => this.error(c.node, `${key} cannot be read on 3DS (${this.profile.nativeName} has ${cls}::${setter} only)`);
+        } else if (!isStatic && nativeField(index, cls, member) !== undefined) {
+          // a public data member of the same name: read / written in place (`move.RotationRate.Yaw = 5` changes it, like TS)
+          const propType = (c: ApiCtx) => this.mapType(this.checker.getTypeOfSymbolAtLocation(sym, c.node), c.node, key);
+          entry = {
+            live: true,
+            get: (c) => ({ c: `${head(c)}${member}`, t: propType(c) }),
+            set: (c, v) => `${head(c)}${member} = ${this.coerce(v, propType(c), c.node)}`,
+          };
         }
       }
     }
