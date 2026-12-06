@@ -169,6 +169,17 @@ export interface EngineProfile {
    */
   lifecycle: string[];
   messageArgs: Record<string, string | string[]>;
+  /**
+   * messages whose signature depends on the script base a class derives (engine base name → messages): they replace
+   * `messageArgs` entries of the same name for those classes (UE: an actor's Tick(DeltaSeconds) vs a widget's
+   * Tick(MyGeometry, InDeltaTime))
+   */
+  classMessageArgs?: Record<string, Record<string, string | string[]>>;
+  /**
+   * messages whose script-base implementation does work (UE's UUserWidget::NativeTick fires the Tick event): `super.x()`
+   * reaching the engine base calls it instead of compiling to nothing
+   */
+  lifecycleSuperCalls?: string[];
   /** where scripts initialize themselves, for messages ('awake / start') */
   initMethods: string;
   /** script methods only the editor calls (not compiled) / messages the native runtime never sends (warned) */
@@ -265,6 +276,8 @@ export interface MethodInfo {
   virtual: boolean;
   override: boolean;
   lifecycle: boolean;
+  /** the message's argument types (EngineProfile.messageArgs / classMessageArgs) when it takes arguments */
+  messageArg?: string | string[];
 }
 
 export interface AccessorInfo {
@@ -1328,9 +1341,25 @@ export class TsCppCompiler {
     return found;
   }
 
+  /** a lifecycle / message method of a script class (classMessageArgs: only for classes on that script base) */
+  protected isLifecycle(name: string, ci: ClassInfo): boolean {
+    return this.lifecycleSet.has(name) || this.messageArgOf(name, ci) !== undefined;
+  }
+
+  /** argument types of a message for a class: its script base's classMessageArgs entry, else messageArgs ([] = none) */
+  protected messageArgOf(name: string, ci: ClassInfo | null): string | string[] | undefined {
+    const byBase = this.profile.classMessageArgs;
+    if (byBase && ci) {
+      const b = this.engineBaseOf(ci.node);
+      const o = b ? byBase[b] : undefined;
+      if (o && Object.prototype.hasOwnProperty.call(o, name)) return o[name];
+    }
+    return this.profile.messageArgs[name];
+  }
+
   /** parameters of a lifecycle / message override (the script base's virtual signature) */
-  protected messageParams(m: { name: string; params: { cpp: string }[] }): string {
-    const arg = this.profile.messageArgs[m.name];
+  protected messageParams(m: { name: string; params: { cpp: string }[]; messageArg?: string | string[] }): string {
+    const arg = m.messageArg ?? this.profile.messageArgs[m.name];
     if (!arg) return '';
     // a number (UE Tick(DeltaSeconds)): by value; an engine object (Pia onCollisionEnter(Collision)): <ns>Arg by const reference
     const one = (a: string, i: number) => {
@@ -1358,9 +1387,9 @@ export class TsCppCompiler {
         if (v.k !== 'error') ret = { k: 'task', ret: v };
       }
     } else ret = sig ? this.mapType(sig.getReturnType(), node.name ?? node, `return type of ${name}()`) : T.void;
-    const lifecycle = !!ci?.isScript && this.lifecycleSet.has(name) && !isStatic;
+    const lifecycle = !!ci?.isScript && this.isLifecycle(name, ci) && !isStatic;
     if (lifecycle && kind === 'gen') this.error(node.name ?? node, `${name}() as a generator is not supported: call this.startCoroutine(...) from ${name}() instead`);
-    const arg = this.profile.messageArgs[name];
+    const arg = lifecycle ? this.messageArgOf(name, ci) : undefined;
     if (lifecycle && arg) {
       // messages with arguments: (other) or no parameter; an engine object is taken as `const <ns><Arg>&`
       if (kind !== 'normal') this.error(node.name ?? node, `${name}() must be a plain method (no async / generator)`);
@@ -1377,7 +1406,7 @@ export class TsCppCompiler {
     } else if (lifecycle && params.length) this.error(node.name ?? node, `${name}() takes no parameters`);
     if (tparams.length && kind !== 'normal') this.error(node.name ?? node, 'generic generator / async methods are not supported');
     if (tparams.length && lifecycle) this.error(node.name ?? node, `${name}() cannot be generic`);
-    return { name, cpp: cppIdent(name), tparams, node, isStatic, params, ret, kind, virtual: false, override: false, lifecycle };
+    return { name, cpp: cppIdent(name), tparams, node, isStatic, params, ret, kind, virtual: false, override: false, lifecycle, messageArg: arg };
   }
 
   // ---------------------------------------------------------------- emission of declarations
@@ -4287,14 +4316,20 @@ export class TsCppCompiler {
     const cls = this.fn.cls;
     if (!cls) return this.error(c, 'super outside a class');
     const name = callee.name.text;
+    // super.x() reaching the engine's script base: nothing to call, or its implementation (lifecycleSuperCalls)
+    const engineSuper = (): Expr => {
+      const b = this.profile.lifecycleSuperCalls?.includes(name) ? this.engineBaseOf(cls.node) : null;
+      if (!b) return { c: '(void)0', t: T.void };
+      const args = c.arguments.map((a) => this.expr(a).c).join(', ');
+      return { c: `${this.fn.hoisted ? 'self->' : ''}${NS}${b}::${cppIdent(name)}(${args})`, t: T.void };
+    };
     if (!cls.base) {
-      // super.update() etc. of the engine's script base: nothing to call
-      if (cls.isScript && this.lifecycleSet.has(name)) return { c: '(void)0', t: T.void };
+      if (cls.isScript && this.isLifecycle(name, cls)) return engineSuper();
       return this.error(callee, `super.${name}(): the base class is not a project class`);
     }
     const m = this.findMethod(cls.base, name, false);
     if (!m) {
-      if (cls.isScript && this.lifecycleSet.has(name)) return { c: '(void)0', t: T.void };
+      if (cls.isScript && this.isLifecycle(name, cls)) return engineSuper();
       return this.error(callee.name, `super.${name} not found`);
     }
     const owner = this.ownerClassOf(cls.base, m);
