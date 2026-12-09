@@ -23,6 +23,7 @@
 #include <initializer_list>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -352,8 +353,21 @@ inline String toString(const String& s) { return s; }
 // (`ev.removeListener(f)` finds the `f` given to addListener). A bound method (`this.onHit`, made
 // by the compiler) also compares equal to another binding of the same method on the same object.
 template <class Sig> class Function;
+template <class T> struct IsFunctionValue : std::false_type {};
+template <class S> struct IsFunctionValue<Function<S>> : std::true_type {};
+// How many leading parameters of A... a callable takes (JS lets a function declare fewer than it is
+// called with): N when it takes them all, else the largest prefix, -1 when none fits.
+template <class D, class Tup, class Seq> struct PrefixInvocable;
+template <class D, class Tup, size_t... I>
+struct PrefixInvocable<D, Tup, std::index_sequence<I...>> : std::is_invocable<D&, std::tuple_element_t<I, Tup>&...> {};
+template <class D, size_t N, class... A> constexpr int prefixArity() {
+    if constexpr (PrefixInvocable<D, std::tuple<A...>, std::make_index_sequence<N>>::value) return int(N);
+    else if constexpr (N == 0) return -1;
+    else return prefixArity<D, N - 1, A...>();
+}
 template <class R, class... A>
 class Function<R(A...)> {
+    template <class> friend class Function;
     struct Obj : RefObject {
         const void* key0 = nullptr;  // bound methods: the object and a hash of the method
         uint32_t key1 = 0;
@@ -372,9 +386,31 @@ public:
     Function() = default;
     Function(std::nullptr_t) {}
     template <class F, class D = std::decay_t<F>,
-              class = std::enable_if_t<!std::is_same<D, Function>::value && !std::is_same<D, std::nullptr_t>::value &&
-                                       (std::is_void<R>::value ? std::is_invocable<D&, A...>::value : std::is_invocable_r<R, D&, A...>::value)>>
-    Function(F&& f) : o_(new Impl<D>(D(static_cast<F&&>(f)))) {}
+              class = std::enable_if_t<!IsFunctionValue<D>::value && !std::is_same<D, std::nullptr_t>::value &&
+                                       (std::is_void<R>::value ? prefixArity<D, sizeof...(A), A...>() >= 0 : std::is_invocable_r<R, D&, A...>::value)>>
+    Function(F&& f) {
+        constexpr int k = prefixArity<D, sizeof...(A), A...>();
+        if constexpr (k == int(sizeof...(A))) o_ = Ref<Obj>(new Impl<D>(D(static_cast<F&&>(f))));
+        else {
+            // fewer parameters (`(n) => …` where `(n, s) => void` is expected): the rest are dropped
+            auto w = [g = D(static_cast<F&&>(f))](A... a) mutable { callFirst(g, std::make_index_sequence<size_t(k)>{}, a...); };
+            o_ = Ref<Obj>(new Impl<decltype(w)>(static_cast<decltype(w)&&>(w)));
+        }
+    }
+    // A function of another type where this one is expected, as JS allows: fewer parameters (the
+    // extra arguments are dropped: `() => …` given for `(vehicle, slot) => void`) or a result
+    // ignored by a void type. Every conversion of one function compares equal to the others (and
+    // keeps a bound method's identity), so removeListener still finds what addListener got.
+    template <class R2, class... B,
+              class = std::enable_if_t<(sizeof...(B) <= sizeof...(A)) && !std::is_same<R2(B...), R(A...)>::value>>
+    Function(const Function<R2(B...)>& g) {
+        if (!g.o_.get()) return;
+        Function<R2(B...)> h = g;
+        *this = Function([h](A... a) -> R { return callPrefix(h, std::index_sequence_for<B...>{}, a...); });
+        const bool bound = g.o_->key0 != nullptr;
+        o_->key0 = bound ? g.o_->key0 : static_cast<const void*>(g.o_.get());
+        o_->key1 = bound ? g.o_->key1 : 0;
+    }
     // `obj.method` as a value: equal to every other binding of `method` (hash of its name) on `obj`
     template <class F> static Function bound(const void* obj, uint32_t method, F&& f) {
         Function r(static_cast<F&&>(f));
@@ -393,6 +429,16 @@ public:
     bool operator!=(const Function& o) const { return !(*this == o); }
 
 private:
+    template <class G, size_t... I> static void callFirst(G& g, std::index_sequence<I...>, A&... a) {
+        std::tuple<A&...> t(a...);
+        g(std::get<I>(t)...);
+    }
+    template <class R2, class... B, size_t... I>
+    static R callPrefix(const Function<R2(B...)>& g, std::index_sequence<I...>, A&... a) {
+        std::tuple<A&...> t(a...);
+        if constexpr (std::is_void<R>::value) g(std::get<I>(t)...);
+        else return g(std::get<I>(t)...);
+    }
     Ref<Obj> o_;
 };
 
