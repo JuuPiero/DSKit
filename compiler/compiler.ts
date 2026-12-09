@@ -224,7 +224,7 @@ const PRIMITIVE_MESSAGE_ARGS = new Set(['float', 'double', 'int32_t', 'bool']);
 /** JS error classes (lib): thrown as <ns>ErrorObject */
 const ERROR_TYPES = new Set(['Error', 'RangeError', 'TypeError', 'SyntaxError', 'ReferenceError', 'EvalError', 'URIError']);
 /** JavaScript's byte types: native handles of the script runtime */
-const LIB_HANDLES = ['ArrayBuffer', 'DataView', 'Uint8Array', 'TextDecoder', 'TextEncoder'];
+const LIB_HANDLES = ['ArrayBuffer', 'DataView', 'Uint8Array', 'TextDecoder', 'TextEncoder', 'Date'];
 
 export interface ModuleInfo {
   sf: TS.SourceFile;
@@ -3695,7 +3695,7 @@ export class TsCppCompiler {
     const d = this.declOf(sym);
     if (!d || !this.isEngineFile(d.getSourceFile())) {
       // lib globals used as namespaces (Math, Number, console, JSON)
-      if (d && ['Math', 'Number', 'console', 'JSON', 'Object', 'Array', 'String'].includes(sym.name)) return { c: sym.name, t: { k: 'typeref', target: T.void } };
+      if (d && ['Math', 'Number', 'console', 'JSON', 'Object', 'Array', 'String', 'Date', 'performance', 'Float32Array', 'Float64Array', 'Int8Array', 'Int16Array', 'Int32Array', 'Uint16Array', 'Uint32Array', 'Uint8ClampedArray'].includes(sym.name)) return { c: sym.name, t: { k: 'typeref', target: T.void } };
       return null;
     }
     const n = sym.name;
@@ -4130,7 +4130,11 @@ export class TsCppCompiler {
         const r = this.tmp(), a = this.tmp();
         return { c: `({ auto ${r} = ${recv.c}; auto ${a} = ${arr.c}; ${r}.vec().insert(${key === 'Array.push' ? `${r}.vec().end()` : `${r}.vec().begin()`}, ${a}.vec().begin(), ${a}.vec().end()); ${r}.length(); })`, t: T.int };
       }
-      return this.error(spread, 'spread (...) arguments are supported for Math.max / Math.min and push / unshift only');
+      if (key === 'StringConstructor.fromCharCode' || key === 'StringConstructor.fromCodePoint') {
+        const arr = this.spreadArray(c.arguments, T.array(T.float) as CType & { k: 'array' });
+        return { c: `${NS}rt::${key === 'StringConstructor.fromCharCode' ? 'fromCharCodes' : 'fromCodePoints'}(${arr.c})`, t: T.string, fresh: true };
+      }
+      return this.error(spread, 'spread (...) arguments are supported for Math.max / Math.min, push / unshift and String.fromCharCode / fromCodePoint only');
     }
     if (callee.kind === ts.SyntaxKind.SuperKeyword) return this.error(c, 'super(...) must be the first statement of a constructor');
     if (ts.isPropertyAccessExpression(callee)) {

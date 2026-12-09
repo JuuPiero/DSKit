@@ -72,6 +72,7 @@ export function floatLit(v: number): string {
   if (Number.isNaN(v)) return '__builtin_nanf("")';
   if (v === Infinity) return '__builtin_huge_valf()';
   if (v === -Infinity) return '(-__builtin_huge_valf())';
+  if (Object.is(v, -0)) return '(-0.0f)';  // String(-0) is '0'
   let s = String(v);
   if (/^-?\d+$/.test(s)) s += '.0';
   return `${s}f`;

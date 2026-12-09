@@ -28,6 +28,8 @@
 #include <utility>
 #include <variant>
 #include <vector>
+#include "jsdate.h"
+#include "jslib.h"
 
 namespace dsk {
 
@@ -236,6 +238,8 @@ public:
     String toUpperCase() const;
     String toLowerCase() const;
     String trim() const;
+    String trimStart() const { int32_t a, b; jslib::trimRange(c_str(), n_, true, false, a, b); return String(c_str() + a, b - a); }
+    String trimEnd() const { int32_t a, b; jslib::trimRange(c_str(), n_, false, true, a, b); return String(c_str(), b); }
     String replace(const String& from, const String& to) const;     // first occurrence (JS with a string pattern)
     String replaceAll(const String& from, const String& to) const;
     String padStart(int32_t n, const String& pad = String::lit(" ", 1)) const;
@@ -304,6 +308,7 @@ String toFixed(float v, int32_t digits);
 template <class T> class Array;
 template <class I> class IRef;
 
+class Date;
 namespace rt {
 inline void appendTo(StrBuf& b, const String& s) { b.append(s.c_str(), s.length()); }
 inline void appendTo(StrBuf& b, const char* s) { b.append(s ? s : "null"); }
@@ -314,6 +319,7 @@ void appendInt(StrBuf& b, long v);
 // every integer type (int32_t is `long` on devkitARM, `int` on PCs)
 template <class I, std::enable_if_t<std::is_integral<I>::value && !std::is_same<I, bool>::value, int> = 0>
 void appendTo(StrBuf& b, I v) { appendInt(b, (long)v); }
+void appendTo(StrBuf& b, const Date& d);  // (defined with Date)
 inline void appendTo(StrBuf& b, bool v) { b.append(v ? "true" : "false"); }
 inline void appendTo(StrBuf& b, std::nullptr_t) { b.append("null"); }
 // Engine types: a `dskAppend(StrBuf&, const T&)` found by argument-dependent lookup in the type's namespace
@@ -658,6 +664,12 @@ public:
         for (int32_t i = 0; i < length(); i++) acc = callReduce(f, acc, d_->v[(size_t)i], i);
         return acc;
     }
+    template <class F, class A> A reduceRight(F f, A acc) const {
+        for (int32_t i = length() - 1; i >= 0; i--) acc = callReduce(f, acc, d_->v[(size_t)i], i);
+        return acc;
+    }
+    // arr.at(i): negative indices count from the end; out of range gives T() (JS: undefined)
+    T at(int32_t i) const { return get(i < 0 ? i + length() : i); }
 
 private:
     Ref<Data> d_;
@@ -847,6 +859,99 @@ public:
 private:
     Map<T, bool> m_;
 };
+
+// ---------------------------------------------------------------- more built-ins (dsk/jslib.h, dsk/jsdate.h)
+
+namespace rt {
+inline String fromCharCodes(std::initializer_list<float> codes) {
+    std::u16string u;
+    for (float c : codes) u.push_back((char16_t)(jslib::toUint32(c) & 0xFFFF));
+    return String::fromUtf16(u.data(), u.size());
+}
+inline String fromCharCodes(const Array<float>& codes) {
+    std::u16string u;
+    for (int32_t i = 0; i < codes.length(); i++) u.push_back((char16_t)(jslib::toUint32(codes.get(i)) & 0xFFFF));
+    return String::fromUtf16(u.data(), u.size());
+}
+inline String fromCodePoints(std::initializer_list<float> cps) {
+    StrBuf b;
+    char t[4];
+    for (float c : cps) b.append(t, jslib::encodeUtf8(jslib::toUint32(c), t));
+    return b.str();
+}
+inline String fromCodePoints(const Array<float>& cps) {
+    StrBuf b;
+    char t[4];
+    for (int32_t i = 0; i < cps.length(); i++) b.append(t, jslib::encodeUtf8(jslib::toUint32(cps.get(i)), t));
+    return b.str();
+}
+inline float localeCompare(const String& a, const String& b) { return (float)jslib::localeCompare(a.c_str(), a.length(), b.c_str(), b.length()); }
+inline String toPrecision(float v, int32_t p) { char t[128]; return String(t, jslib::toPrecision(v, p, t)); }
+inline String toExponential(float v, int32_t digits) { char t[128]; return String(t, jslib::toExponential(v, digits, t)); }
+// arr.flat() (one level) / arr.flatMap(f) = flat(map(f))
+template <class U> Array<U> flat(const Array<Array<U>>& a) {
+    Array<U> out = Array<U>::create();
+    for (int32_t i = 0; i < a.length(); i++) {
+        const Array<U>& x = a.get(i);
+        if (!x.isNull()) out.vec().insert(out.vec().end(), x.vec().begin(), x.vec().end());
+    }
+    return out;
+}
+// arr.keys(): the indices
+template <class A> Array<float> indices(const A& a) {
+    Array<float> out = Array<float>::create();
+    for (int32_t i = 0; i < a.length(); i++) out.push((float)i);
+    return out;
+}
+// Object.is on numbers (SameValue: NaN is NaN, +0 is not -0)
+inline bool sameValue(float a, float b) {
+    uint32_t x, y;
+    __builtin_memcpy(&x, &a, 4);
+    __builtin_memcpy(&y, &b, 4);
+    if (isNaNBits(a)) return isNaNBits(b);
+    return x == y;
+}
+}  // namespace rt
+
+// Date: one time value (double ms since 1970 UTC; NaN = Invalid Date) shared by reference like a JS object
+class Date {
+    struct Data : RefObject {
+        double t = 0;
+    };
+    Ref<Data> d_;
+
+public:
+    Date() = default;
+    Date(std::nullptr_t) {}
+    static Date fromTime(double t) { Date d; d.d_ = new Data; d.d_->t = jsdate::clip(t); return d; }
+    static Date now() { return fromTime(jsdate::nowMs()); }
+    static Date fromParts(float y, float mo, float d = 1, float h = 0, float mi = 0, float s = 0, float ms = 0) { return fromTime(jsdate::fromLocalParts(y, mo, d, h, mi, s, ms)); }
+    static Date parse(const String& s) { return fromTime(jsdate::parse(s.c_str(), s.length())); }
+    static Date copyOf(const Date& o) { return fromTime(o.d_->t); }
+    bool isNull() const { return !d_.get(); }
+    explicit operator bool() const { return d_.get() != nullptr; }
+    bool operator==(std::nullptr_t) const { return isNull(); }
+    bool operator!=(std::nullptr_t) const { return !isNull(); }
+    bool operator==(const Date& o) const { return d_.get() == o.d_.get(); }
+    bool operator!=(const Date& o) const { return d_.get() != o.d_.get(); }
+    double time() const { return d_->t; }
+    float get(int32_t field, bool utc) const { return (float)jsdate::get(d_->t, field, utc); }
+    void set(int32_t first, bool utc, std::initializer_list<float> v) {
+        double a[4];
+        int32_t n = 0;
+        for (float x : v) if (n < 4) a[n++] = x;
+        d_->t = jsdate::set(d_->t, first, n, a, utc);
+    }
+    float timezoneOffset() const { return jsdate::isNaN(d_->t) ? (float)jsdate::nan() : (float)(-jsdate::zoneOffsetMs(d_->t) / 60000.0); }
+    String format(int32_t kind) const { char b[96]; int32_t n = jsdate::format(d_->t, kind, b); return String(b, n); }
+};
+namespace rt {
+inline void appendTo(StrBuf& b, const Date& d) {
+    if (d.isNull()) { b.append("null"); return; }
+    char t[96];
+    b.append(t, jsdate::format(d.time(), jsdate::ToString, t));  // `${date}` / String(date): toString()
+}
+}  // namespace rt
 
 // ---------------------------------------------------------------- numbers (JS semantics on floats)
 

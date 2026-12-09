@@ -37,6 +37,8 @@ native/     C++ biên dịch vào mọi app
                   chỉ biên dịch khi cần, `audioDecoders`), 24 voice DSP (ndsp) có cướp voice theo ưu tiên, luồng stream, mixer phần mềm
                   cho test trên PC / máy thiếu dspfirm, `panGains` / `distanceGain` (`audioSources`; third_party/audio = stb_vorbis, dr_mp3)
   dsk/lang.h      runtime ngôn ngữ cho code do compiler sinh ra: String, Array, Map / Set, Ref, Function, Opt... (src/lang.cpp, `langSources`)
+  dsk/jslib.h     (header-only, không phụ thuộc runtime) toPrecision / toExponential, localeCompare, trim kiểu JS, mã hóa UTF-8, clz32 / imul
+  dsk/jsdate.h    (header-only) phép tính Date của ECMAScript trên số ms double: giờ địa phương, get / set, parse ISO, chuỗi en-US
 tests/      test chạy trên PC bằng g++ (keydeck_test.cpp: lệnh build ở đầu file)
 bin/        makerom.exe, bannertool.exe (Windows)
 docs/       hardware-rules.md

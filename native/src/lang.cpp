@@ -79,11 +79,9 @@ String String::toLowerCase() const {
     return r;
 }
 String String::trim() const {
-    int32_t a = 0, b = n_;
-    const char* p = c_str();
-    while (a < b && (p[a] == ' ' || p[a] == '\t' || p[a] == '\n' || p[a] == '\r')) a++;
-    while (b > a && (p[b - 1] == ' ' || p[b - 1] == '\t' || p[b - 1] == '\n' || p[b - 1] == '\r')) b--;
-    return String(p + a, b - a);
+    int32_t a, b;
+    jslib::trimRange(c_str(), n_, true, true, a, b);  // JavaScript's white space set
+    return String(c_str() + a, b - a);
 }
 String String::replace(const String& from, const String& to) const {
     int32_t i = indexOf(from);

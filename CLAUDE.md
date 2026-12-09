@@ -32,6 +32,10 @@ Drawing is in the sibling libraries ThreeDS / TwoDS / Opengl3DS (`F:\Workspace\S
   (`namespace e { using namespace ::dsk; namespace rt { using namespace ::dsk::rt; } }`) and keeps the DSKit
   names `dskCast_` / `dskObject_` / `DSK_STR` in its profile. Engine values print through an ADL
   `dskAppend(StrBuf&, const T&)`, objects through a member `dskDescribe_(StrBuf&) const`.
+- native/include/dsk/jslib.h + jsdate.h = header-only helpers of JS built-ins with no runtime types (number formats,
+  localeCompare, trims, Date arithmetic on double ms). PiaNative's script.h and lang.h both wrap them with the same
+  thin members (`String::trimStart`, `rt::toPrecision`, class `Date`...): a new lib entry in compiler/libapi.ts needs
+  the wrapper in both runtimes. On the 3DS local time = the console clock (offset 0).
 - `TsCppCompiler` is the language half of an engine's TypeScript → C++ compiler (PiaEngine: pia2cpp =
   `Pia2Cpp extends TsCppCompiler` in com.pia.3ds Build/pia2cpp/compiler.ts). Engine facts come from the
   `EngineProfile` (API table, values / handles, script bases, lifecycle, decorators, macros, runtime names,
