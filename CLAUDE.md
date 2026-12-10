@@ -40,8 +40,11 @@ Drawing is in the sibling libraries ThreeDS / TwoDS / Opengl3DS (`F:\Workspace\S
   `Pia2Cpp extends TsCppCompiler` in com.pia.3ds Build/pia2cpp/compiler.ts). Engine facts come from the
   `EngineProfile` (API table, values / handles, script bases, lifecycle, decorators, macros, runtime names,
   includes) and overridable hooks (`mapEngineType`, `engineFieldType`, `coerceEngine`, `engineArgConv`,
-  `engineTypeRefExpr`, `behaviourMembers`, `behaviourRegistration`, `unsupportedEngineType`). Never add an
-  engine's class name here: extend the profile or add a hook.
+  `engineTypeRefExpr`, `behaviourMembers`, `behaviourRegistration`, `unsupportedEngineType`, `mapLibType` (lib types
+  like AbortSignal), `scriptMembers`, `afterQueue` / `headerTail` / `sourceTail` (engine support code generated from
+  what the scripts use: Pia's DI descriptors)). Profile macros: `engineScriptBase` (root scripts deriving a native script
+  base), `moduleInit` (modules' top-level statements → `moduleInit_()` registered with the runtime; without it they are
+  not compiled). Never add an engine's class name here: extend the profile or add a hook.
 - Generated runtime names go through `NS` / `STR_MACRO` / `CAST` / `OBJECT_MEMBER` / `EVENT_CLASS`
   (types.ts, set by `configureRuntime` in the compiler constructor — module state, one compilation at a time)
   and the lowering names through `LOWERING` (lower.ts).

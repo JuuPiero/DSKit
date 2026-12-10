@@ -169,7 +169,15 @@ export interface EngineProfile {
   /** handle types whose script fields are read even without a decorator (fields the runtime binds by name) */
   serializeHandles?: string[];
   /** script macros of the class declaration / registration (`<script>(Name)`, `<scriptBase>(Name, Base)`, `<register>(Name)`) */
-  macros: { script: string; scriptBase: string; register: string };
+  /**
+   * `engineScriptBase`: a script deriving an engine script base other than scriptRoot (Pia: com.pia.injector's
+   * LifetimeScope) is declared with `<scriptBase>(Name, <ns>Base)` and its deserialize() reads the base's fields first
+   */
+  /**
+   * moduleInit: a macro registering `moduleInit_` (the module's top-level statements, e.g. `Registry.configure(...)`)
+   * with the runtime, which runs them once before the first scene; without it top-level statements are not compiled
+   */
+  macros: { script: string; scriptBase: string; register: string; engineScriptBase?: boolean; moduleInit?: string };
   /**
    * lifecycle messages (no parameters) and messages with arguments (name → the C++ type of its argument, or of each
    * argument in order; runtime classes are passed by const reference)
@@ -184,9 +192,9 @@ export interface EngineProfile {
   classMessageArgs?: Record<string, Record<string, string | string[]>>;
   /**
    * messages whose script-base implementation does work (UE's UUserWidget::NativeTick fires the Tick event): `super.x()`
-   * reaching the engine base calls it instead of compiling to nothing
+   * reaching the engine base calls it instead of compiling to nothing; per engine script base: base name → messages
    */
-  lifecycleSuperCalls?: string[];
+  lifecycleSuperCalls?: string[] | Record<string, string[]>;
   /** where scripts initialize themselves, for messages ('awake / start') */
   initMethods: string;
   /** script methods only the editor calls (not compiled) / messages the native runtime never sends (warned) */
@@ -613,7 +621,14 @@ export class TsCppCompiler {
         const b = this.engineBaseOf(decl);
         if (b && this.profile.engineBases[b]?.auto && !this.natives.has(name)) this.require(decl);
       }
-    for (let i = 0; i < this.queue.length; i++) this.emitDecl(this.queue[i]);
+    for (let i = 0; ; ) {
+      for (; i < this.queue.length; i++) this.emitDecl(this.queue[i]);
+      // modules' top-level statements (once; they may require more declarations)
+      this.emitModuleInits();
+      // engine support code generated from what the scripts use (may require more classes)
+      this.afterQueue();
+      if (i >= this.queue.length) break;
+    }
     for (const m of this.modules.values()) {
       for (const d of this.ts.getPreEmitDiagnostics(this.program, m.sf)) {
         if (d.category !== ts.DiagnosticCategory.Error || !d.file || d.start === undefined) continue;
@@ -806,7 +821,7 @@ export class TsCppCompiler {
     } else if (ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name)) {
       const list = decl.parent;
       const isConst = !!(list && ts.isVariableDeclarationList(list) && list.flags & ts.NodeFlags.Const);
-      info = { kind: 'var', node: decl, name: decl.name.text, cpp: `${m.ns}::${cppIdent(decl.name.text)}`, module: m, t: T.error, isConst };
+      info = { kind: 'var', node: decl, name: decl.name.text, cpp: `${m.ns}::${this.varLocal(decl)}`, module: m, t: T.error, isConst };
     }
     if (info) this.infos.set(decl, info);
     return info;
@@ -937,7 +952,8 @@ export class TsCppCompiler {
       const anon = this.mapEngineTypeLiteral(t);
       if (anon) return anon;
       if (!sym) return this.error(node, `${what}: object type '${this.checker.typeToString(t)}' is not supported (use a class)`).t;
-      const d = this.declOf(sym);
+      // an interface merged with a constant of the same name (`export const IScore = new InjectionToken<IScore>(...)`): the interface
+      const d = sym.declarations?.find((x) => ts.isClassDeclaration(x) || ts.isInterfaceDeclaration(x)) ?? this.declOf(sym);
       const sf = d?.getSourceFile();
       if (d && sf && this.isProjectFile(sf)) {
         if (ts.isClassDeclaration(d)) {
@@ -965,6 +981,11 @@ export class TsCppCompiler {
       }
       // JavaScript's byte types (files.h)
       if (sf && this.program.isSourceFileDefaultLibrary(sf) && (LIB_HANDLES.includes(name) || name === 'SharedArrayBuffer')) return T.handle((name === 'SharedArrayBuffer' ? 'ArrayBuffer' : name) as HandleName);
+      // other lib types an engine gives a native counterpart (the subclass decides)
+      if (sf && this.program.isSourceFileDefaultLibrary(sf)) {
+        const l = this.mapLibType(name, args, node, what);
+        if (l) return l;
+      }
       // the engine's classes (the subclass decides)
       if (sf && this.isEngineFile(sf)) {
         const e = this.mapEngineType(name, sf, args, node, what);
@@ -1045,8 +1066,8 @@ export class TsCppCompiler {
   protected mapKey(t: TS.Type, node: TS.Node, what: string): CType {
     const k = this.mapType(t, node, `key of ${what}`);
     if (k.k === 'enum' && k.e.isString) return T.string;
-    if (k.k === 'float' || k.k === 'string' || k.k === 'bool' || k.k === 'class' || k.k === 'handle' || k.k === 'enum' || k.k === 'asset' || k.k === 'error') return k;
-    return this.error(node, `${what}: ${describe(k)} keys are not supported (numbers, strings, enums, objects)`).t;
+    if (k.k === 'float' || k.k === 'string' || k.k === 'bool' || k.k === 'class' || k.k === 'handle' || k.k === 'enum' || k.k === 'asset' || k.k === 'func' || k.k === 'error') return k;
+    return this.error(node, `${what}: ${describe(k)} keys are not supported (numbers, strings, enums, objects, functions)`).t;
   }
 
   typeOfNode(node: TS.Node, what = 'expression'): CType {
@@ -1056,6 +1077,11 @@ export class TsCppCompiler {
   // ---------------------------------------------------------------- engine hooks (overridden by the engine's compiler)
 
   /** C++ type of the engine class `name` (declared in an engine file); undefined = not mapped (reported) */
+  /** a type of TypeScript's lib (lib.dom AbortSignal...) the engine maps to a native type: undefined = the default rules */
+  protected mapLibType(_name: string, _args: readonly TS.Type[], _node: TS.Node, _what: string): CType | undefined {
+    return undefined;
+  }
+
   protected mapEngineType(_name: string, _sf: TS.SourceFile, _args: readonly TS.Type[], _node: TS.Node, _what: string): CType | undefined {
     return undefined;
   }
@@ -1087,6 +1113,31 @@ export class TsCppCompiler {
   protected behaviourMembers(_ci: ClassInfo): string[] {
     return [];
   }
+  /** called once every required declaration is emitted (again while it requires more) */
+  protected afterQueue(): void {}
+
+  /** declarations appended to the header inside `namespace game` (after the classes) */
+  headerTail(): string[] {
+    return [];
+  }
+
+  /** definitions appended to the source after the methods (before the registrations) */
+  sourceTail(): string[] {
+    return [];
+  }
+
+  /** extra declarations of a script class (forwarders from an engine script base's virtual hooks) */
+  protected scriptMembers(_ci: ClassInfo): string[] {
+    return [];
+  }
+
+  /** the engine script base of a root script class when it isn't scriptRoot and macros.engineScriptBase is set */
+  protected engineScriptBase(ci: ClassInfo): string | null {
+    if (!ci.isScript || ci.base || !this.profile.macros.engineScriptBase) return null;
+    const b = this.engineBaseOf(ci.node);
+    return b && b !== this.profile.scriptRoot ? b : null;
+  }
+
   /** extra declarations of a class of EngineProfile.engineBases (forwarders from the engine's virtual hooks) */
   protected engineBaseMembers(_ci: ClassInfo): string[] {
     return [];
@@ -1296,7 +1347,8 @@ export class TsCppCompiler {
       this.error(p, 'rest parameters of arrow functions / function expressions are not supported (use a method)');
     const t = this.typeOfNode(p, `parameter '${name}'`);
     if (p.dotDotDotToken && t.k !== 'array' && t.k !== 'error') this.error(p, `rest parameter '${name}': type it as an array (T[])`);
-    const sym = ts.isIdentifier(p.name) ? this.checker.getSymbolAtLocation(p.name) : undefined;
+    // a parameter property's name is the property symbol; the constructor body reads the parameter's
+    const sym = !ts.isIdentifier(p.name) ? undefined : ts.isParameterPropertyDeclaration(p, p.parent) ? this.checker.getSymbolsOfParameterPropertyDeclaration(p, p.name.text)[0] : this.checker.getSymbolAtLocation(p.name);
     const byRef = t.k === 'value' && !!sym && (ts.isMethodDeclaration(fn) || ts.isFunctionDeclaration(fn)) && !!fn.body && this.mutatesInPlace(fn.body, sym);
     return { name, cpp: cppIdent(name), t, init: p.initializer, node: p, sym, rest: !!p.dotDotDotToken, byRef };
   }
@@ -1742,6 +1794,15 @@ export class TsCppCompiler {
     this.enumDefs.push({ e, text: lines.join('\n') });
   }
 
+  /** C++ name of a module variable: a constant merged with an interface / type of the same name gets a `_` (C++ has one namespace) */
+  protected varLocal(d: TS.VariableDeclaration): string {
+    const ts = this.ts;
+    const name = (d.name as TS.Identifier).text;
+    const sym = this.checker.getSymbolAtLocation(d.name);
+    const merged = !!sym?.declarations?.some((x) => ts.isInterfaceDeclaration(x) || ts.isClassDeclaration(x) || ts.isTypeAliasDeclaration(x) || ts.isEnumDeclaration(x));
+    return cppIdent(name) + (merged ? '_' : '');
+  }
+
   protected emitVar(v: VarInfo): void {
     const ts = this.ts;
     const d = v.node;
@@ -1757,10 +1818,50 @@ export class TsCppCompiler {
     const sym = ts.isIdentifier(d.name) ? this.checker.getSymbolAtLocation(d.name) : undefined;
     const mutated = v.t.k === 'value' && !!sym && this.program.getSourceFiles().some((sf) => this.isProjectFile(sf) && this.mutatesInPlace(sf, sym));
     const constQ = v.isConst && !mutated && (v.t.k === 'float' || v.t.k === 'int' || v.t.k === 'bool' || v.t.k === 'value' || v.t.k === 'string' || v.t.k === 'enum') ? 'const ' : '';
-    const local = cppIdent(v.name);
+    const local = this.varLocal(d);
     this.protos.push({ m: v.module, text: `extern ${constQ}${cppType(v.t)} ${local};` });
     this.varDefs.push(`namespace game { namespace ${v.module.nsName} { ${constQ}${cppType(v.t)} ${local} = ${init}; } }`);
     void ts;
+  }
+
+  private moduleInitsDone = false;
+
+  /** statements run when a module loads (not declarations / imports / 'use strict') */
+  protected isModuleInitStatement(st: TS.Statement): boolean {
+    const ts = this.ts;
+    if (ts.isExpressionStatement(st)) return !ts.isStringLiteral(st.expression);
+    return ts.isIfStatement(st) || ts.isForStatement(st) || ts.isForOfStatement(st) || ts.isForInStatement(st) || ts.isWhileStatement(st) || ts.isDoStatement(st) || ts.isBlock(st) || ts.isTryStatement(st) || ts.isSwitchStatement(st);
+  }
+
+  /**
+   * Top-level statements of the project's modules (`ProjectLifetimeScope.configure(...)`): one `moduleInit_()` per
+   * module, registered with `macros.moduleInit` (the runtime runs them in file order before the first scene; module
+   * variables are initialized before that).
+   */
+  protected emitModuleInits(): void {
+    const macro = this.profile.macros.moduleInit;
+    if (!macro || this.moduleInitsDone) return;
+    this.moduleInitsDone = true;
+    for (const file of this.opts.files) {
+      const sf = this.program.getSourceFile(path.resolve(file));
+      if (!sf) continue;
+      const stmts = sf.statements.filter((st) => this.isModuleInitStatement(st));
+      if (!stmts.length) continue;
+      const m = this.moduleOf(sf);
+      const prev = this.fn;
+      this.fn = this.newFn('func', null, true, T.void, sf);
+      for (const st of stmts) this.prepareBody(st);
+      const o = new Out();
+      o.line(`void ${m.ns.replace(/^::/, '')}::moduleInit_() {`);
+      o.indent(1);
+      for (const st of stmts) this.stmt(st, o);
+      o.indent(-1);
+      o.line('}');
+      this.fn = prev;
+      this.protos.push({ m, text: 'void moduleInit_();' });
+      this.methodDefs.push(o.text());
+      this.registers.push(`namespace game { namespace ${m.nsName} { ${macro}(moduleInit_) } }`);
+    }
   }
 
   protected emitFunction(f: FuncInfo): void {
@@ -1832,7 +1933,8 @@ export class TsCppCompiler {
     if (ci.tparams.length) h.line(`template <${ci.tparams.map((x) => `class ${x}`).join(', ')}>`);
     h.line(`class ${name} : public ${baseTCpp ?? baseCpp}${ifaceBases} {`);
     h.indent(1);
-    if (ci.isScript) h.line(ci.base ? `${this.profile.macros.scriptBase}(${name}, ${ci.base.cpp})` : `${this.profile.macros.script}(${name})`);
+    const eb = this.engineScriptBase(ci);
+    if (ci.isScript) h.line(ci.base ? `${this.profile.macros.scriptBase}(${name}, ${ci.base.cpp})` : eb ? `${this.profile.macros.scriptBase}(${name}, ${NS}${eb})` : `${this.profile.macros.script}(${name})`);
     h.indent(-1);
     h.line('public:');
     h.indent(1);
@@ -1880,6 +1982,7 @@ export class TsCppCompiler {
     else if (ci.serializable) h.line(`${ci.base ? 'virtual ' : ci.subclasses.length ? 'virtual ' : ''}void deserialize(const ${NS}SerializedValue& v_);`);
     if (ci.isBehaviour) for (const line of this.behaviourMembers(ci)) h.line(line);
     if (ci.engineBase) for (const line of this.engineBaseMembers(ci)) h.line(line);
+    if (ci.isScript) for (const line of this.scriptMembers(ci)) h.line(line);
     if (this.dump && ci.isScript) h.line(`static void dump_(${NS}${this.profile.scriptRoot}* b_, ${NS}rt::Dump& d_);`);
     for (const line of this.castMembers(ci)) h.line(line);
     for (const line of implDecls) h.line(line);
@@ -1970,6 +2073,7 @@ export class TsCppCompiler {
       d.line(ci.isScript ? `void ${cpp}::deserialize(const ${NS}SerializedObject& f_) {` : `void ${cpp}::deserialize(const ${NS}SerializedValue& v_) {`);
       d.indent(1);
       if (ci.base && (ci.base.isScript ? ci.base.fields.some((f) => f.serialized) : ci.base.serializable)) d.line(`${ci.base.cpp}::deserialize(${ci.isScript ? 'f_' : 'v_'});`);
+      else if (ci.isScript && this.engineScriptBase(ci)) d.line(`${NS}${this.engineScriptBase(ci)}::deserialize(f_);`);
       if (!ci.isScript) d.line(`${NS}SerializedObject f_(v_);`);
       for (const f of serialized) {
         if (f.enumNames && f.t.k === 'enum') d.line(`${NS}rt::readEnumNames(${ci.isScript ? 'f_' : 'f_'}, ${cString(f.name)}, ${f.cpp}, (const char* const[]){${f.enumNames.map(cString).join(', ')}}, ${f.enumNames.length});`);
@@ -4430,7 +4534,9 @@ export class TsCppCompiler {
     const name = callee.name.text;
     // super.x() reaching the engine's script base: nothing to call, or its implementation (lifecycleSuperCalls)
     const engineSuper = (): Expr => {
-      const b = this.profile.lifecycleSuperCalls?.includes(name) ? this.engineBaseOf(cls.node) : null;
+      const calls = this.profile.lifecycleSuperCalls;
+      const base = calls ? this.engineBaseOf(cls.node) : null;
+      const b = base && (Array.isArray(calls) ? calls.includes(name) : calls![base]?.includes(name)) ? base : null;
       if (!b) return { c: '(void)0', t: T.void };
       const args = c.arguments.map((a) => this.expr(a).c).join(', ');
       return { c: `${this.fn.hoisted ? 'self->' : ''}${NS}${b}::${cppIdent(name)}(${args})`, t: T.void };
@@ -4806,14 +4912,17 @@ export class TsCppCompiler {
     const parts: string[] = [`${cppType(t)} ${arr} = ${cppType(t)}::create();`];
     for (const el of elements) {
       if (ts.isSpreadElement(el)) {
-        const s = this.expr(el.expression, t);
+        // the expected array type guides literals (`[...([] as number[])]`); a Set source keeps its own type
+        const srcSym = this.checker.getTypeAtLocation(el.expression).getSymbol()?.name;
+        const s = srcSym === 'Set' || srcSym === 'ReadonlySet' ? this.expr(el.expression) : this.expr(el.expression, t);
         if (s.t.k === 'error') continue;
-        if (s.t.k !== 'array') {
-          this.error(el, `spread of ${describe(s.t)}: arrays only`);
+        if (s.t.k !== 'array' && s.t.k !== 'set') {
+          this.error(el, `spread of ${describe(s.t)}: arrays and sets only`);
           continue;
         }
+        const elem = s.t.elem;
         const src = this.tmp();
-        parts.push(`{ auto ${src} = ${s.c}; for (int32_t i_ = 0; i_ < ${src}.length(); i_++) ${arr}.push(${this.coerce({ c: `${src}.get(i_)`, t: s.t.elem }, t.elem, el)}); }`);
+        parts.push(`{ auto ${src} = ${s.c}${s.t.k === 'set' ? '.values()' : ''}; for (int32_t i_ = 0; i_ < ${src}.length(); i_++) ${arr}.push(${this.coerce({ c: `${src}.get(i_)`, t: elem }, t.elem, el)}); }`);
       } else parts.push(`${arr}.push(${this.coerce(this.expr(el, t.elem), t.elem, el)});`);
     }
     return { c: `({ ${parts.join(' ')} ${arr}; })`, t, fresh: true };
@@ -5303,6 +5412,7 @@ function assemble(self: TsCppCompiler, headerName: string): { header: string; so
     h.push('}');
   }
   for (const t of me.templateDefs as string[]) h.push(t.replace(/^(template <[^>]*>\n)+/, (m) => m) + '\n');
+  h.push(...self.headerTail());
   h.push('}  // namespace game');
   h.push('');
 
@@ -5319,6 +5429,7 @@ function assemble(self: TsCppCompiler, headerName: string): { header: string; so
   s.push('');
   s.push(...(me.frameDefs as string[]).map((x) => x + '\n'));
   s.push(...(me.methodDefs as string[]).map((x) => x + '\n'));
+  s.push(...self.sourceTail());
   s.push(...(me.registers as string[]));
   if (me.dump) {
     s.push('');

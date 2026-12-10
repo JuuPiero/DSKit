@@ -422,10 +422,10 @@ public:
     explicit operator bool() const { return o_.get() != nullptr; }
     bool operator==(std::nullptr_t) const { return o_.get() == nullptr; }
     bool operator!=(std::nullptr_t) const { return o_.get() != nullptr; }
-    bool operator==(const Function& o) const {
-        if (o_.get() == o.o_.get()) return true;
-        return o_.get() && o.o_.get() && o_->key0 && o_->key0 == o.o_->key0 && o_->key1 == o.o_->key1;
-    }
+    // JS identity: the function object, or what a bound method / converted function stands for (key0, key1)
+    const void* identity0() const { return o_.get() && o_->key0 ? o_->key0 : static_cast<const void*>(o_.get()); }
+    uint32_t identity1() const { return o_.get() && o_->key0 ? o_->key1 : 0; }
+    bool operator==(const Function& o) const { return identity0() == o.identity0() && identity1() == o.identity1(); }
     bool operator!=(const Function& o) const { return !(*this == o); }
 
 private:
@@ -785,6 +785,8 @@ template <> struct KeyHash<float> {
 };
 template <> struct KeyHash<String> { size_t operator()(const String& s) const { return s.hash(); } };
 template <class T> struct KeyHash<Ref<T>> { size_t operator()(const Ref<T>& r) const { return std::hash<const void*>()((const void*)r.get()); } };
+// functions as keys (Set<(x) => void> of listeners): by identity, like JS
+template <class S> struct KeyHash<Function<S>> { size_t operator()(const Function<S>& f) const { return std::hash<const void*>()(f.identity0()) ^ (f.identity1() * 2654435761u); } };
 template <class K> struct KeyEq {
     bool operator()(const K& a, const K& b) const { return a == b; }
 };
