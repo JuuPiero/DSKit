@@ -153,6 +153,13 @@ export interface EngineProfile {
   scriptRoot: string;
   /** engine base of behaviours created by name from engine data (Pia: StateMachineBehaviour); null = none */
   behaviourBase: string | null;
+  /**
+   * engine bases of plain (non-component) classes the engine creates itself (Pia: com.pia.entities' SystemBase):
+   * name → the C++ base class; `auto` = every exported subclass in the project's files is compiled (the engine
+   * finds them through their registration: nothing in the project names them). The class's extra members and
+   * registration statement come from engineBaseMembers / engineBaseRegistration.
+   */
+  engineBases?: Record<string, { cpp: string; auto?: boolean }>;
   /** engine bases whose subclasses are read like serializable data (Pia: ScriptableObject) */
   serializableBases: string[];
   /** decorator names: class read from data, field metadata, field never serialized */
@@ -301,6 +308,8 @@ export interface ClassInfo {
   isScript: boolean;
   /** extends EngineProfile.behaviourBase (directly or through project classes): created by name from engine data */
   isBehaviour?: boolean;
+  /** extends one of EngineProfile.engineBases (directly or through project classes): its name */
+  engineBase?: string;
   base: ClassInfo | null;
   serializable: boolean;
   /** implemented by hand-written native code: its header (or null) */
@@ -598,6 +607,12 @@ export class TsCppCompiler {
       // TypeScript errors of the modules we compile: the types drive code generation
       this.require(decl);
     }
+    // classes the engine creates itself (EngineProfile.engineBases with auto): every exported one of the project
+    if (this.profile.engineBases)
+      for (const [name, decl] of found) {
+        const b = this.engineBaseOf(decl);
+        if (b && this.profile.engineBases[b]?.auto && !this.natives.has(name)) this.require(decl);
+      }
     for (let i = 0; i < this.queue.length; i++) this.emitDecl(this.queue[i]);
     for (const m of this.modules.values()) {
       for (const d of this.ts.getPreEmitDiagnostics(this.program, m.sf)) {
@@ -817,6 +832,10 @@ export class TsCppCompiler {
     if (t.flags & (F.Number | F.NumberLiteral)) return T.float;
     if (t.flags & (F.Boolean | F.BooleanLiteral)) return T.bool;
     if (t.flags & (F.String | F.StringLiteral | F.TemplateLiteral)) return T.string;
+    {
+      const early = this.mapEngineTypeEarly(t, node, what);
+      if (early) return early;
+    }
     if (t.flags & F.EnumLike || (t.flags & F.Union && (t as TS.UnionType).types.every((x) => x.flags & F.EnumLiteral))) {
       const sym = t.flags & F.Union ? (t as TS.UnionType).types[0].symbol : t.symbol;
       let d = this.declOf(sym);
@@ -1068,6 +1087,25 @@ export class TsCppCompiler {
   protected behaviourMembers(_ci: ClassInfo): string[] {
     return [];
   }
+  /** extra declarations of a class of EngineProfile.engineBases (forwarders from the engine's virtual hooks) */
+  protected engineBaseMembers(_ci: ClassInfo): string[] {
+    return [];
+  }
+  /** the registration statement of a (non-abstract) class of EngineProfile.engineBases; null = none */
+  protected engineBaseRegistration(_ci: ClassInfo, _cpp: string): string | null {
+    return null;
+  }
+  /** an engine type the general rules can't map (intersections / mapped type aliases of the engine's API); undefined = the general rules */
+  protected mapEngineTypeEarly(_t: TS.Type, _node: TS.Node, _what: string): CType | undefined {
+    return undefined;
+  }
+  /**
+   * an expression the engine profile compiles itself (calls building engine data from literals, members of the
+   * engine's mapped types, literals of them); undefined = the general rules. Called for every expression: keep it cheap.
+   */
+  protected engineExpr(_e: TS.Expression, _expected?: CType): Expr | undefined {
+    return undefined;
+  }
   /** the registration statement of a behaviour class (created by name from engine data) */
   protected behaviourRegistration(_ci: ClassInfo, _cpp: string): string | null {
     return null;
@@ -1086,10 +1124,13 @@ export class TsCppCompiler {
       ci.base.subclasses.push(ci);
       ci.isError = ci.base.isError;
       if (ci.base.isBehaviour) ci.isBehaviour = true;
+      if (ci.base.engineBase) ci.engineBase = ci.base.engineBase;
     } else if (base?.kind === 'engine' && ERROR_TYPES.has(base.name) && !ci.isScript) {
       ci.isError = true;
     } else if (base?.kind === 'engine' && base.name === this.profile.behaviourBase && !ci.isScript) {
       ci.isBehaviour = true;
+    } else if (base?.kind === 'engine' && this.profile.engineBases?.[base.name] && !ci.isScript) {
+      ci.engineBase = base.name;
     } else if (base?.kind === 'engine' && this.profile.serializableBases.includes(base.name) && !ci.isScript) {
       // a data asset class (Pia: ScriptableObject): its assets are read like serializable data (one instance per asset)
       ci.serializable = true;
@@ -1100,6 +1141,7 @@ export class TsCppCompiler {
     if (ci.isBehaviour) ci.serializable = true;
     if (c.typeParameters?.length) {
       if (ci.isBehaviour) this.error(c.name ?? c, `generic ${this.profile.behaviourBase} classes are not supported (created by name from the controller)`);
+      else if (ci.engineBase) this.error(c.name ?? c, `generic ${ci.engineBase} classes are not supported (the engine creates them)`);
       else if (ci.isScript) this.error(c.name ?? c, 'generic script classes are not supported (components are created by name): make a generic plain class and use it from the script');
       else ci.tparams = c.typeParameters.map((p) => p.name.text);
     }
@@ -1387,6 +1429,8 @@ export class TsCppCompiler {
         if (v.k !== 'error') ret = { k: 'task', ret: v };
       }
     } else ret = sig ? this.mapType(sig.getReturnType(), node.name ?? node, `return type of ${name}()`) : T.void;
+    // a module function returning only bitwise results (hashes): int32_t, exact (a float keeps 24 bits)
+    if (!ci && kind === 'normal' && !tparams.length && ret.k === 'float' && ts.isFunctionDeclaration(node) && this.returnsBitwiseInt(node)) ret = T.int;
     const lifecycle = !!ci?.isScript && this.isLifecycle(name, ci) && !isStatic;
     if (lifecycle && kind === 'gen') this.error(node.name ?? node, `${name}() as a generator is not supported: call this.startCoroutine(...) from ${name}() instead`);
     const arg = lifecycle ? this.messageArgOf(name, ci) : undefined;
@@ -1774,7 +1818,7 @@ export class TsCppCompiler {
     // the declaration is built at assembly time: virtual / override flags depend on subclasses analyzed later
     this.classDefs.set(ci, () => {
     const h = new Out();
-    const baseCpp = ci.base ? ci.base.cpp : ci.isScript ? `${NS}${this.engineBaseOf(ci.node)}` : ci.isBehaviour ? `${NS}${this.profile.behaviourBase}` : ci.isError ? `${NS}ErrorObject` : `${NS}RefObject`;
+    const baseCpp = ci.base ? ci.base.cpp : ci.isScript ? `${NS}${this.engineBaseOf(ci.node)}` : ci.isBehaviour ? `${NS}${this.profile.behaviourBase}` : ci.engineBase && !ci.base ? this.profile.engineBases![ci.engineBase].cpp : ci.isError ? `${NS}ErrorObject` : `${NS}RefObject`;
     // a generic base class: its type arguments (class B<T> extends A<T>)
     let baseTCpp: string | null = null;
     if (ci.base?.tparams.length) {
@@ -1835,6 +1879,7 @@ export class TsCppCompiler {
     if (ci.isBehaviour) h.line(`void deserialize(const ${NS}SerializedValue& v_) override;`);
     else if (ci.serializable) h.line(`${ci.base ? 'virtual ' : ci.subclasses.length ? 'virtual ' : ''}void deserialize(const ${NS}SerializedValue& v_);`);
     if (ci.isBehaviour) for (const line of this.behaviourMembers(ci)) h.line(line);
+    if (ci.engineBase) for (const line of this.engineBaseMembers(ci)) h.line(line);
     if (this.dump && ci.isScript) h.line(`static void dump_(${NS}${this.profile.scriptRoot}* b_, ${NS}rt::Dump& d_);`);
     for (const line of this.castMembers(ci)) h.line(line);
     for (const line of implDecls) h.line(line);
@@ -1941,6 +1986,10 @@ export class TsCppCompiler {
     if (ci.isBehaviour && !this.hasModifier(ci.node, ts.SyntaxKind.AbstractKeyword))
     {
       const r = this.behaviourRegistration(ci, cpp);
+      if (r) this.registers.push(r);
+    }
+    if (ci.engineBase && !this.hasModifier(ci.node, ts.SyntaxKind.AbstractKeyword)) {
+      const r = this.engineBaseRegistration(ci, cpp);
       if (r) this.registers.push(r);
     }
     if (ci.isScript) {
@@ -2355,6 +2404,47 @@ export class TsCppCompiler {
   }
 
   /** True when the expression is integral (int32) under the current integer locals. */
+  private readonly bitwiseReturns = new Map<TS.Node, boolean>();
+
+  /**
+   * True when every `return` of the function (not of nested functions) gives a bitwise int32 result
+   * (`| & ^ << >>`, `>>> k` with k = 1..31, `~`, integer literals, conditionals of those): such a
+   * function returns int32_t.
+   */
+  protected returnsBitwiseInt(fn: TS.FunctionDeclaration): boolean {
+    const cached = this.bitwiseReturns.get(fn);
+    if (cached !== undefined) return cached;
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const bitwise = (e: TS.Expression): boolean => {
+      if (ts.isParenthesizedExpression(e)) return bitwise(e.expression);
+      if (ts.isNumericLiteral(e)) return /^\d+$/.test(e.text) && isInt32(Number(e.text));
+      if (ts.isPrefixUnaryExpression(e)) return e.operator === K.TildeToken || (e.operator === K.MinusToken && ts.isNumericLiteral(e.operand) && bitwise(e.operand));
+      if (ts.isConditionalExpression(e)) return bitwise(e.whenTrue) && bitwise(e.whenFalse);
+      if (!ts.isBinaryExpression(e)) return false;
+      const op = e.operatorToken.kind;
+      if (op === K.BarToken || op === K.AmpersandToken || op === K.CaretToken || op === K.LessThanLessThanToken || op === K.GreaterThanGreaterThanToken) return true;
+      if (op === K.GreaterThanGreaterThanGreaterThanToken) {
+        const k = ts.isNumericLiteral(e.right) ? Number(e.right.text) & 31 : 0;
+        return k > 0;
+      }
+      return false;
+    };
+    let ok = !!fn.body, any = false;
+    const visit = (n: TS.Node): void => {
+      if (!ok || ts.isFunctionLike(n)) return;
+      if (ts.isReturnStatement(n)) {
+        any = true;
+        if (!n.expression || !bitwise(n.expression)) ok = false;
+        return;
+      }
+      ts.forEachChild(n, visit);
+    };
+    if (fn.body) ts.forEachChild(fn.body, visit);
+    this.bitwiseReturns.set(fn, ok && any);
+    return ok && any;
+  }
+
   isIntExpr(e: TS.Expression): boolean {
     const ts = this.ts;
     const K = ts.SyntaxKind;
@@ -2389,6 +2479,10 @@ export class TsCppCompiler {
     }
     if (ts.isCallExpression(e)) {
       const callee = e.expression;
+      if (ts.isIdentifier(callee)) {
+        const d = this.resolveSymbol(callee)?.valueDeclaration;
+        return !!d && ts.isFunctionDeclaration(d) && !d.typeParameters?.length && !d.asteriskToken && !this.hasModifier(d, K.AsyncKeyword) && this.isProjectFile(d.getSourceFile()) && this.returnsBitwiseInt(d);
+      }
       if (ts.isPropertyAccessExpression(callee)) {
         const key = this.apiKey(this.resolveSymbol(callee.name));
         if (!key) return false;
@@ -2396,7 +2490,7 @@ export class TsCppCompiler {
           'Math.floor', 'Math.ceil', 'Math.round', 'Math.trunc', 'Mathf.floorToInt', 'Mathf.ceilToInt', 'Mathf.roundToInt', 'Mathf.floor', 'Mathf.ceil', 'Mathf.round',
           'Random.rangeInt', 'Array.indexOf', 'Array.lastIndexOf', 'Array.findIndex', 'Array.push', 'Array.unshift', 'ReadonlyArray.indexOf', 'ReadonlyArray.findIndex',
           'String.indexOf', 'String.lastIndexOf', 'Transform.getSiblingIndex', 'Mathf.nextPowerOfTwo',
-        ].includes(key) && (!key.startsWith('Math.') || e.arguments.length === 1);
+        ].includes(key) && (!key.startsWith('Math.') || e.arguments.length === 1) || key === 'Math.imul' || key === 'Math.clz32';
       }
     }
     return false;
@@ -3445,6 +3539,8 @@ export class TsCppCompiler {
 
   /** Code + type of an expression (`expected` guides literals, [] and lambdas). */
   expr(e: TS.Expression, expected?: CType): Expr {
+    const pre = this.engineExpr(e, expected);
+    if (pre) return pre;
     const x = this.exprRaw(e, expected);
     if (x.t.k === 'numUnion') {
       const narrowed = this.quietMapType(this.checker.getTypeAtLocation(e), e);
@@ -4519,8 +4615,15 @@ export class TsCppCompiler {
         if (op === K.LessThanLessThanToken) return { c: `(int32_t)((uint32_t)${lc} << (${rc} & 31))`, t: T.int };
         return { c: `(${lc} ${ops[op]} ${shift ? `(${rc} & 31)` : rc})`, t: T.int };
       }
-      case K.GreaterThanGreaterThanGreaterThanToken:
-        return this.error(b, '>>> (unsigned shift) is not supported: numbers are 32-bit signed or float in C++');
+      case K.GreaterThanGreaterThanGreaterThanToken: {
+        // ToUint32: a constant shift of 1..31 fits an int; otherwise (`h >>> 0`) the unsigned value as a float
+        // (exact below 2^24 like every number natively)
+        const l = this.expr(b.left, T.int), r = this.expr(b.right, T.int);
+        const lc = this.coerce(l, T.int, b.left), rc = this.coerce(r, T.int, b.right);
+        const k = ts.isNumericLiteral(b.right) ? Number(b.right.text) & 31 : -1;
+        if (k > 0) return { c: `(int32_t)((uint32_t)${lc} >> ${k})`, t: T.int };
+        return { c: `(float)((uint32_t)${lc} >> (${rc} & 31))`, t: T.float };
+      }
       case K.InstanceOfKeyword: {
         let l = this.expr(b.left);
         const union = l.t.k === 'numUnion' ? l : null;
@@ -4903,7 +5006,8 @@ export class TsCppCompiler {
       return `${cur.c} ${inc ? '+' : '-'} ${cur.t.k === 'int' ? '1' : '1.0f'}`;
     }, asStatement || prefix, u);
     void old;
-    if (!asStatement && !prefix) return this.error(u, 'postfix ++ / -- on a property used as a value: use a prefix ++ or a separate statement');
+    // postfix used as a value: the new value minus the step (exact for the integers typed arrays hold)
+    if (!asStatement && !prefix && isNumeric(r.t)) return { c: `(${r.c} ${inc ? '-' : '+'} ${r.t.k === 'int' ? '1' : '1.0f'})`, t: r.t };
     return r;
   }
 

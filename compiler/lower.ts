@@ -600,6 +600,19 @@ export function lowerShapes(ts: typeof TS, program: TS.Program, files: Set<strin
   const isLib = (d: TS.Node) => program.isSourceFileDefaultLibrary(d.getSourceFile());
   const modPath = (sf: TS.SourceFile) => sf.fileName.replace(/(\.d)?\.tsx?$/, '').split(path.sep).join('/');
   const isAnon = (t: TS.Type) => !!(t.flags & F.Object) && !t.aliasSymbol && !!t.symbol && (t.symbol.flags & (ts.SymbolFlags.TypeLiteral | ts.SymbolFlags.ObjectLiteral)) !== 0;
+  /** an argument whose parameter is declared as a type parameter constrained by a string index signature (S extends Record<string, X>) */
+  const indexConstrainedArg = (n: TS.Expression): boolean => {
+    const call = n.parent;
+    if (!call || !(ts.isCallExpression(call) || ts.isNewExpression(call)) || !call.arguments) return false;
+    const i = call.arguments.indexOf(n);
+    const decl = i >= 0 ? checker.getResolvedSignature(call)?.getDeclaration() : undefined;
+    const p = decl?.parameters?.[i];
+    if (!p?.type) return false;
+    const pt = checker.getTypeFromTypeNode(p.type);
+    if (!(pt.flags & F.TypeParameter)) return false;
+    const c = checker.getBaseConstraintOfType(pt);
+    return !!c && !!c.getStringIndexType();
+  };
 
   /** declarations the shapes module refers to: exported, or made exported (top-level project declarations) */
   const toExport = new Set<TS.Declaration>();
@@ -795,6 +808,9 @@ export function lowerShapes(ts: typeof TS, program: TS.Program, files: Set<strin
         // (an object type inferred from a literal — this one, through a generic's inference, or an earlier
         // literal of the same variable — is named here too, with the same shape)
         const inferred = (t: TS.Type) => !!(t.flags & F.Object) && !t.aliasSymbol && !!t.symbol && (t.symbol.flags & ts.SymbolFlags.ObjectLiteral) !== 0;
+        // a literal inferred into a type parameter constrained by an index signature (S extends Record<string, X>): as is,
+        // children included (a named shape has no index signature: the call stops type checking)
+        if (indexConstrainedArg(n)) return;
         const free = !ct || (parts.length === 1 && (parts[0].flags & (F.TypeParameter | F.Any | F.Unknown) || inferred(parts[0])));
         if (free && !isAssignmentTarget(n)) {
           const name = shapeOf(checker.getTypeAtLocation(n));

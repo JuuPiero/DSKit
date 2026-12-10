@@ -344,8 +344,9 @@ export const LIB_API: Record<string, ApiEntry> = {
   'Math.LN10': constant('2.30258509299405f', T.float),
   'Math.LOG2E': constant('1.44269504088896f', T.float),
   'Math.LOG10E': constant('0.434294481903252f', T.float),
-  'Math.clz32': { call: (c) => (nargs(c, 1) ? fresh(`(float)${NS}jslib::clz32(${argc(c, 0, T.float)})`, T.float) : fresh('0', T.error)) },
-  'Math.imul': { call: (c) => (nargs(c, 2) ? fresh(`(float)${NS}jslib::imul(${argc(c, 0, T.float)}, ${argc(c, 1, T.float)})`, T.float) : fresh('0', T.error)) },
+  // int32 in and out: constants like 73856093 (hash primes) don't fit a float exactly
+  'Math.clz32': { call: (c) => (nargs(c, 1) ? fresh(`${NS}jslib::clz32(${argc(c, 0, T.int)})`, T.int) : fresh('0', T.error)) },
+  'Math.imul': { call: (c) => (nargs(c, 2) ? fresh(`${NS}jslib::imul(${argc(c, 0, T.int)}, ${argc(c, 1, T.int)})`, T.int) : fresh('0', T.error)) },
   'Math.fround': { call: (c) => (nargs(c, 1) ? fresh(argc(c, 0, T.float), T.float) : fresh('0', T.error)) },  // number is float already
   ...Object.fromEntries(
     (['sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'sqrt', 'cbrt', 'exp', 'log', 'log10', 'log2', 'floor', 'ceil', 'trunc', 'sinh', 'cosh', 'tanh', 'log1p', 'expm1', 'asinh', 'acosh', 'atanh'] as const).map((n) => [
