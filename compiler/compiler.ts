@@ -1377,8 +1377,12 @@ export class TsCppCompiler {
         const ci = t.cls.info as ClassInfo | null;
         return !!ci && !ci.isScript && !ci.native && !t.targs?.length;
       }
-      default: return false;
+      default: return this.jsonEngineType(t);
     }
+  }
+  /** engine types a JSON value may hold (the engine's runtime converts them with rt::toJson / fromJson) */
+  protected jsonEngineType(_t: CType): boolean {
+    return false;
   }
 
   /** classes JSON values become (their fromJson_ / toJson_ are generated), with the classes of their fields */
