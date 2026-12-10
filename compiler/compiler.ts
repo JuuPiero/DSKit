@@ -1375,7 +1375,9 @@ export class TsCppCompiler {
       case 'opt': return this.jsonConvertible(t.inner);
       case 'class': {
         const ci = t.cls.info as ClassInfo | null;
-        return !!ci && !ci.isScript && !ci.native && !t.targs?.length;
+        // script components: by identity, if the engine's runtime holds them in JSON values (jsonEngineType)
+        if (ci?.isScript) return this.jsonEngineType(t);
+        return !!ci && !ci.native && !t.targs?.length;
       }
       default: return this.jsonEngineType(t);
     }
@@ -1393,10 +1395,15 @@ export class TsCppCompiler {
     if (t.k === 'opt') return this.needJson(t.inner);
     if (t.k !== 'class') return;
     const ci = t.cls.info as ClassInfo | null;
-    if (!ci || this.jsonClasses.has(ci)) return;
+    if (!ci || ci.isScript || this.jsonClasses.has(ci)) return;
     this.analyzeClass(ci);
     this.jsonClasses.add(ci);
     for (let c: ClassInfo | null = ci; c; c = c.base) for (const f of c.fields) if (this.jsonConvertible(f.t)) this.needJson(f.t);
+  }
+
+  /** a class standing for a JavaScript plain object: a record (records.ts) or an object literal with methods (lower.ts) */
+  isPlainObjectClass(ci: ClassInfo): boolean {
+    return ci.name.startsWith('__PiaObj') || ci.methods.some((m) => m.isStatic && m.name === `${LOWERING.prefix}New`);
   }
 
   /** the JSON conversions of a class (inline in its declaration) */
@@ -1408,6 +1415,8 @@ export class TsCppCompiler {
     const read = fields.map((f) => `if (j_.has(${strLit(f.name)})) o_->${f.cpp} = ${NS}rt::fromJson<${cppType(f.t)}>(j_.at(${strLit(f.name)}));`).join(' ');
     const write = fields.map((f) => `o_.set(${strLit(f.name)}, ${NS}rt::toJson(${f.cpp}));`).join(' ');
     return [
+      // records / object literals are plain objects (a JSON value copies their fields), other classes keep their identity
+      `static constexpr bool jsonPlain_ = ${this.isPlainObjectClass(ci)}; static constexpr int32_t jsonTypeId_ = ${ci.id};`,
       `static ${NS}Ref<${cls}> fromJson_(const ${NS}Json& j_) { ${NS}Ref<${cls}> o_ = ${NS}adoptNew(new ${name}()); ${read} return o_; }`,
       `${NS}Json toJson_() const { ${NS}Map<${NS}String, ${NS}Json> o_ = ${NS}Map<${NS}String, ${NS}Json>::create(); ${write} return ${NS}Json(o_); }`,
     ];

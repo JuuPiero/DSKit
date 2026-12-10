@@ -703,6 +703,57 @@ export function lowerShapes(ts: typeof TS, program: TS.Program, files: Set<strin
   };
 
   /** the member declarations of an object type (null: methods, index signatures or unprintable members) */
+  /**
+   * A primitive type alias a member was written with (`target: 0 as Entity`, `owner: Entity.null` where the helper's
+   * member is `0 as Entity`, `list: [] as Entity[]`): TypeScript's types of primitives carry no alias, so the shape
+   * would say `number` — engines find such values by their alias (com.pia.entities' Entity numbers).
+   */
+  const aliasTypeText = (tn: TS.TypeNode): string | null => {
+    if (ts.isParenthesizedTypeNode(tn)) return aliasTypeText(tn.type);
+    if (ts.isArrayTypeNode(tn)) {
+      const e = aliasTypeText(tn.elementType);
+      return e ? `Array<${e}>` : null;
+    }
+    if (ts.isUnionTypeNode(tn)) {
+      const parts = tn.types.map((x) => (x.kind === ts.SyntaxKind.LiteralType || x.kind === ts.SyntaxKind.UndefinedKeyword ? (x.getText() === 'undefined' ? 'undefined' : x.getText() === 'null' ? 'null' : null) : aliasTypeText(x)));
+      return parts.every((x) => x !== null) && parts.some((x) => x !== 'null' && x !== 'undefined') ? parts.join(' | ') : null;
+    }
+    if (!ts.isTypeReferenceNode(tn) || tn.typeArguments?.length) return null;
+    let sym = checker.getSymbolAtLocation(tn.typeName);
+    if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
+    const d = sym?.declarations?.find((x): x is TS.TypeAliasDeclaration => ts.isTypeAliasDeclaration(x));
+    if (!sym || !d || d.typeParameters?.length || isLib(d) || !exportable(d)) return null;
+    if (!(checker.getTypeFromTypeNode(d.type).flags & (F.Number | F.String | F.Boolean))) return null;
+    return `import(${JSON.stringify(modPath(d.getSourceFile()))}).${sym.name}`;
+  };
+  const memberAlias = (p: TS.Symbol): string | null => {
+    let n: TS.Node | undefined = p.valueDeclaration;
+    for (let hops = 0; n && hops < 6; hops++) {
+      if (ts.isPropertySignature(n) || ts.isPropertyDeclaration(n) || ts.isVariableDeclaration(n) || ts.isParameter(n)) {
+        if (n.type) return aliasTypeText(n.type);
+        n = ts.isPropertySignature(n) ? undefined : n.initializer;
+        continue;
+      }
+      if (ts.isPropertyAssignment(n)) {
+        n = n.initializer;
+        continue;
+      }
+      if (ts.isShorthandPropertyAssignment(n)) {
+        n = checker.getShorthandAssignmentValueSymbol(n)?.valueDeclaration;
+        continue;
+      }
+      while (ts.isParenthesizedExpression(n)) n = n.expression;
+      if (ts.isAsExpression(n) || ts.isTypeAssertionExpression(n)) return aliasTypeText(n.type);
+      if (ts.isIdentifier(n) || ts.isPropertyAccessExpression(n)) {
+        let s = checker.getSymbolAtLocation(n);
+        if (s && s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s);
+        n = s?.valueDeclaration;
+        continue;
+      }
+      return null;
+    }
+    return null;
+  };
   const membersOf = (t: TS.Type, depth = 0): string[] | null => {
     if (t.getCallSignatures().length || t.getConstructSignatures().length || t.getStringIndexType() || t.getNumberIndexType()) return null;
     if (inProgress.has(t)) return null;
@@ -718,11 +769,12 @@ export function lowerShapes(ts: typeof TS, program: TS.Program, files: Set<strin
       const opt = (p.flags & ts.SymbolFlags.Optional) !== 0;
       let pt = checker.getTypeOfSymbol(p);
       if (opt) pt = checker.getNonNullableType(pt).flags & F.Never ? pt : removeUndefined(pt);
-      const s = print(pt, depth);
+      let s = print(pt, depth);
       if (!s) {
         inProgress.delete(t);
         return null;
       }
+      if (/^(number|string|boolean|Array<(number|string|boolean)>)( \| null)?( \| undefined)?$/.test(s)) s = memberAlias(p) ?? s;
       members.push(`${p.name}${opt ? '?' : ''}: ${s};`);
     }
     inProgress.delete(t);
