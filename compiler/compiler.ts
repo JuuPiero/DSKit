@@ -1417,7 +1417,9 @@ export class TsCppCompiler {
     return [
       // records / object literals are plain objects (a JSON value copies their fields), other classes keep their identity
       `static constexpr bool jsonPlain_ = ${this.isPlainObjectClass(ci)}; static constexpr int32_t jsonTypeId_ = ${ci.id};`,
-      `static ${NS}Ref<${cls}> fromJson_(const ${NS}Json& j_) { ${NS}Ref<${cls}> o_ = ${NS}adoptNew(new ${name}()); ${read} return o_; }`,
+      `static ${NS}Ref<${cls}> fromJson_(const ${NS}Json& j_) { ${NS}Ref<${cls}> o_ = ${NS}adoptNew(new ${name}()); jsonFill_(o_.get(), j_); return o_; }`,
+      // the fields alone: an object made first can be referenced from inside its own value (cycles)
+      `static void jsonFill_(${cls}* o_, const ${NS}Json& j_) { ${read} }`,
       `${NS}Json toJson_() const { ${NS}Map<${NS}String, ${NS}Json> o_ = ${NS}Map<${NS}String, ${NS}Json>::create(); ${write} return ${NS}Json(o_); }`,
     ];
   }
