@@ -30,6 +30,9 @@ compiler/   trình biên dịch TypeScript → C++ (TypeScript compiler API, ki�
 native/     C++ biên dịch vào mọi app
   dsk/platform.h  thời gian, log debug, đọc file romfs (host: một thư mục), chụp màn hình BMP
   dsk/boot.h      boot log trên thẻ SD (DSK_BOOT_LOG) — chẩn đoán màn hình đen trên máy thật
+  dsk/gpuprof.h   log thời gian GPU mỗi frame trên thẻ SD (DSK_GPU_PROFILE, cần Opengl3DS gl3dsGpuProfile): CPU vs GPU,
+                  GPU ms theo từng phần (marker của engine), mỗi giây một dòng + tổng kết p50 / p95 khi thoát — chỉ có nghĩa
+                  trên máy thật (Citra không mô phỏng thời gian GPU)
   dsk/replay.h    input kịch bản cho test tự động
   dsk/keydeck.h   bàn phím PC + touchpad trên màn hình dưới (trên InputDeck3DS; chỉ biên dịch khi app bật, `keydeckBuild`),
                   TextEdit (sửa chữ có con trỏ, Telex), PromptBox (ô hiện chữ đang gõ cho màn trên), drawText (font 8x8 + dấu tiếng Việt)
@@ -58,7 +61,7 @@ docs/       hardware-rules.md
    `InputDeck3DS` cạnh DSKit hoặc `libs.inputdeck`). Mỗi frame gọi `Overlay::update(touching, x, y, ms)` trước khi
    engine xử lý chạm (true = chạm thuộc bàn phím), đọc phím / chữ / chuột, và vẽ `tabImage()` / `panelImage()`
    sau cùng trên màn hình dưới (tải lại texture khi `tabVersion` / `panelVersion` đổi; texture nên là lũy thừa 2).
-6. Tuỳ chọn build nên có: boot log (`DSK_BOOT_LOG`), linear heap (`linearHeapSource`), input kịch bản, thoát sau N frame + chụp màn hình (cho test).
+6. Tuỳ chọn build nên có: boot log (`DSK_BOOT_LOG`), log thời gian GPU (`DSK_GPU_PROFILE`), linear heap (`linearHeapSource`), input kịch bản, thoát sau N frame + chụp màn hình (cho test).
 
 ## Yêu cầu
 

@@ -21,6 +21,10 @@ Drawing is in the sibling libraries ThreeDS / TwoDS / Opengl3DS (`F:\Workspace\S
 - Native code (`native/`) is compiled into every app by the consumer (`nativeSources`), namespace
   `dsk`. Keep it free of engine headers. Host builds (tests on the PC with g++) must compile it too:
   every 3DS call is behind `#ifdef __3DS__` with a host fallback.
+- Diagnostics compiled into every app but empty unless the consumer defines them: `dsk/boot.h` (DSK_BOOT_LOG) and
+  `dsk/gpuprof.h` (DSK_GPU_PROFILE: per-second GPU / CPU frame-time lines from Opengl3DS `gl3dsGpuProfile` +
+  summary on the SD card). Both use Opengl3DS's GSP event callbacks: with the profile on, boot reads Opengl3DS's
+  interrupt counters instead of installing callbacks (one callback per event in libctru).
 
 ## The compiler (compiler/)
 - JavaScript built-ins (Math, Number, String, arrays, Map / Set, typed arrays) are `LIB_API` (libapi.ts): engines

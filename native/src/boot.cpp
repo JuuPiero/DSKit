@@ -49,7 +49,21 @@ static std::atomic<unsigned> g_counts[sizeof kEvents / sizeof *kEvents]{};
 
 static void countEvent(void* data) { static_cast<std::atomic<unsigned>*>(data)->fetch_add(1, std::memory_order_relaxed); }
 
+// with the GPU profile on (dsk/gpuprof.h), Opengl3DS owns these callbacks: its counters are read instead
+static unsigned g_base[5];
+static bool g_viaProfile = false;
+
 static void trace(bool start) {
+    if (start) g_viaProfile = gl3dsGpuProfiling() != 0;
+    if (g_viaProfile) {
+        unsigned c[5];
+        gl3dsGpuEventCounts(c);
+        for (size_t i = 0; i < 5; ++i) {
+            if (start) g_base[i] = c[i];
+            else g_counts[i].store(c[i] - g_base[i], std::memory_order_relaxed);
+        }
+        return;
+    }
     for (size_t i = 0; i < sizeof kEvents / sizeof *kEvents; ++i) {
         if (start) g_counts[i].store(0, std::memory_order_relaxed);
         gspSetEventCallback(kEvents[i], start ? countEvent : nullptr, &g_counts[i], false);

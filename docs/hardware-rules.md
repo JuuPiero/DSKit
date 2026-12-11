@@ -59,6 +59,13 @@ by `make noglsl`, not `make`): `staleLibraries` warns when a library is older th
 
 - Build with the boot log (`DSK_BOOT_LOG`, native/include/dsk/boot.h): checkpoints + memory + the
   frame-1 GPU interrupt counts go to a file on the SD card, opened / closed per line (survives a hang).
+- Measure GPU time on the console, never in Citra (it completes GPU work at once): build with
+  `DSK_GPU_PROFILE` (native/include/dsk/gpuprof.h) — Opengl3DS times every gx queue entry by its
+  completion interrupt (`gl3dsGpuProfile`, sections by `gl3dsGpuMarker`) and the app appends one line
+  per second + a p50 / p95 summary to a file on the SD card. Command lists are timed by a tiny fence
+  fill queued after each (one buffer, PSC0): P3D interrupts can't be counted per list (Citra raised 5
+  for 3 lists). It can be combined with the boot log (boot then reads Opengl3DS's interrupt counters
+  instead of installing its own GSP callbacks).
 - A captured command list (`GPUCMD_GetBuffer` from FrameBegin to FrameEnd written to the SD card)
   decoded register by register is the fastest way to compare with a working citro3d example.
 - Audio needs `sdmc:/3ds/dspfirm.cdc` (dumped with DSP1 on the console). Citra's HLE accepts any

@@ -13,7 +13,7 @@ export interface DSKitPaths {
   bin: string;
   /** -I for native code: <dsk/platform.h> ... */
   nativeInclude: string;
-  /** every runtime source an app compiles (platform, boot diagnostics, scripted input) */
+  /** every runtime source an app compiles (platform, boot diagnostics, GPU profile log, scripted input) */
   nativeSources: string[];
   /** dsk/lang.h support (strings, number formatting): apps running code of the TypeScript compiler on dsk::'s language runtime */
   langSources: string[];
@@ -29,7 +29,7 @@ export function dskitPaths(root: string): DSKitPaths {
     root,
     bin: path.join(root, 'bin'),
     nativeInclude: path.join(root, 'native', 'include'),
-    nativeSources: ['platform.cpp', 'boot.cpp', 'replay.cpp'].map((f) => path.join(src, f)),
+    nativeSources: ['platform.cpp', 'boot.cpp', 'gpuprof.cpp', 'replay.cpp'].map((f) => path.join(src, f)),
     langSources: [path.join(src, 'lang.cpp')],
     audioSources: [path.join(src, 'audio.cpp')],
     audioDecoders: { ogg: path.join(src, 'audio_ogg.cpp'), mp3: path.join(src, 'audio_mp3.cpp') },
