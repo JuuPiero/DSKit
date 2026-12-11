@@ -66,6 +66,10 @@ by `make noglsl`, not `make`): `staleLibraries` warns when a library is older th
   fill queued after each (one buffer, PSC0): P3D interrupts can't be counted per list (Citra raised 5
   for 3 lists). It can be combined with the boot log (boot then reads Opengl3DS's interrupt counters
   instead of installing its own GSP callbacks).
+- PICA shadow maps (shadow fragment mode + Shadow2D lookups) are emulated by Citra's software renderer, which only the
+  Qt frontend offers (`citra-qt.exe`, `graphics_api = 0`); Citra's Vulkan renderer needs
+  VK_EXT_fragment_shader_interlock and otherwise shows every receiver shadowed — don't take that for an emulator
+  limit: Opengl3DS had a real bug with the same symptom (the shadow clear wrote depth 0, float rounding).
 - A captured command list (`GPUCMD_GetBuffer` from FrameBegin to FrameEnd written to the SD card)
   decoded register by register is the fastest way to compare with a working citro3d example.
 - Audio needs `sdmc:/3ds/dspfirm.cdc` (dumped with DSP1 on the console). Citra's HLE accepts any
