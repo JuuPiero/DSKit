@@ -51,6 +51,8 @@ export interface CompileOptions {
   /** Development Build (EngineProfile.buildConstants reads it) */
   development?: boolean;
   headerName?: string;
+  /** texts used instead of files on disk (absolute path → source): generated variants of project modules, virtual modules */
+  sources?: Map<string, string>;
 }
 
 export interface CompileResult {
@@ -507,12 +509,12 @@ export class TsCppCompiler {
     host.getDefaultLibLocation = () => libDir;
     host.getDefaultLibFileName = (o) => path.join(libDir, ts.getDefaultLibFileName(o));
     const roots = opts.files.map((f) => path.resolve(f));
-    let prog = ts.createProgram(roots, options, host);
     // source lowering (lower.ts: module objects → static classes, anonymous object types → shape interfaces;
     // records.ts: object literals of record interfaces / type aliases → classes), each pass followed by the
     // program again over the rewritten texts
     const key = (f: string) => path.resolve(f).split(path.sep).join('/').toLowerCase();
     const texts = new Map<string, string>();
+    for (const [file, text] of opts.sources ?? []) texts.set(key(file), text);
     const getSourceFile = host.getSourceFile.bind(host);
     host.getSourceFile = (fileName, lang, onError, create) => {
       const text = texts.get(key(fileName));
@@ -522,6 +524,7 @@ export class TsCppCompiler {
     host.fileExists = (fileName) => texts.has(key(fileName)) || fileExists(fileName);
     const readFile = host.readFile.bind(host);
     host.readFile = (fileName) => texts.get(key(fileName)) ?? readFile(fileName);
+    let prog = ts.createProgram(roots, options, host);
     const projectFiles = new Set(opts.files.map(key));
     const inProject = () => new Set(prog.getSourceFiles().filter((sf) => projectFiles.has(key(sf.fileName))).map((sf) => sf.fileName));
     const pass = (rewritten: Map<string, string>) => {
