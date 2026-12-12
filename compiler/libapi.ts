@@ -384,8 +384,9 @@ export const LIB_API: Record<string, ApiEntry> = {
   'NumberConstructor.MAX_SAFE_INTEGER': constant('16777216.0f', T.float),
   '.parseFloat': { call: (c) => fresh(`${NS}rt::parseFloat(${argc(c, 0, T.string)})`, T.float) },
   '.parseInt': { call: (c) => fresh(`${NS}rt::parseInt(${argc(c, 0, T.string)}${c.args.length > 1 ? ', ' + argc(c, 1, T.int) : ''})`, T.float) },
-  '.isNaN': { call: (c) => fresh(`::std::isnan(${argc(c, 0, T.float)})`, T.bool) },
-  '.isFinite': { call: (c) => fresh(`::std::isfinite(${argc(c, 0, T.float)})`, T.bool) },
+  // bit tests: the 3DS builds use -ffast-math, where std::isnan / isfinite fold to false / true
+  '.isNaN': { call: (c) => fresh(`${NS}rt::isNaNBits(${argc(c, 0, T.float)})`, T.bool) },
+  '.isFinite': { call: (c) => fresh(`${NS}rt::isFiniteBits(${argc(c, 0, T.float)})`, T.bool) },
   '.String': {
     call: (c) => {
       const x = arg(c, 0);
