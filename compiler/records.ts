@@ -26,6 +26,17 @@ interface RecordType {
   members: { name: string; optional: boolean; typeText: string; kind: 'number' | 'string' | 'boolean' | 'array' | 'ref' }[];
 }
 
+/** `import` specifier of `to` from the file `from` (both absolute, '/' or '\\' separators). */
+function relativeModule(from: string, to: string): string {
+  const a = from.replace(/\\/g, '/').split('/').slice(0, -1);
+  const b = to.replace(/\\/g, '/').replace(/\.(d\.)?[cm]?[jt]sx?$/, '').split('/');
+  let i = 0;
+  while (i < a.length && i < b.length - 1 && a[i].toLowerCase() === b[i].toLowerCase()) i++;
+  const up = a.length - i;
+  const rest = b.slice(i).join('/');
+  return up ? '../'.repeat(up) + rest : './' + rest;
+}
+
 /** Transformed texts of the files that use record literals (file name → text), empty when none. */
 export function transformRecords(ts: typeof TS, program: TS.Program, files: Set<string>): Map<string, string> {
   const checker = program.getTypeChecker();
@@ -220,6 +231,19 @@ export function transformRecords(ts: typeof TS, program: TS.Program, files: Set<
     for (const ed of edits) text = text.slice(0, ed.s) + ed.text + text.slice(ed.e);
     // record types imported with `import type` are values now
     if ([...used].some((r) => r.decl.getSourceFile() !== sf)) text = text.replace(/\bimport type\s*\{/g, 'import {');
+    // a literal typed only by inference (`generateShape({ shape, size })`) names its record here: import it when the
+    // file can't see it (appended after the last line: imports are hoisted, earlier lines stay)
+    const visible = new Set(checker.getSymbolsInScope(sf, ts.SymbolFlags.Type | ts.SymbolFlags.Value | ts.SymbolFlags.Alias).map((s) => s.name));
+    const missing = new Map<string, string[]>();
+    for (const [lit, r] of literals) {
+      const from = r.decl.getSourceFile();
+      if (lit.getSourceFile() !== sf || from === sf || visible.has(r.name)) continue;
+      if (!r.decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
+      const spec = relativeModule(sf.fileName, from.fileName);
+      const names = missing.get(spec) ?? missing.set(spec, []).get(spec)!;
+      if (!names.includes(r.name)) names.push(r.name);
+    }
+    if (missing.size) text += '\n' + [...missing].map(([spec, names]) => `import { ${names.join(', ')} } from '${spec}';`).join(' ') + '\n';
     out.set(sf.fileName, text);
   }
   return out;

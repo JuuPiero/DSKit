@@ -79,8 +79,8 @@ function arrayEntries(A: string): Record<string, ApiEntry> {
         return fresh(`${r(c)}.push(${c.args.map((_, i) => argc(c, i, elemOf(c))).join(', ')})`, T.int);
       },
     },
-    [`${A}.pop`]: { call: (c) => fresh(`${r(c)}.pop()`, nullableElem(c)) },
-    [`${A}.shift`]: { call: (c) => fresh(`${r(c)}.shift()`, nullableElem(c)) },
+    [`${A}.pop`]: { call: (c) => maybeElem(c, (a) => `${a}.pop()`, (a) => `${a}.length() > 0`) },
+    [`${A}.shift`]: { call: (c) => maybeElem(c, (a) => `${a}.shift()`, (a) => `${a}.length() > 0`) },
     [`${A}.unshift`]: { call: (c) => fresh(`${r(c)}.unshift(${argc(c, 0, elemOf(c))})`, T.int) },
     [`${A}.splice`]: {
       call: (c) => {
@@ -117,11 +117,27 @@ function arrayEntries(A: string): Record<string, ApiEntry> {
       },
     },
     [`${A}.filter`]: { call: (c) => fresh(`${r(c)}.filter(${cb(c, 0, T.bool)})`, c.recv!.t) },
-    [`${A}.find`]: { call: (c) => fresh(`${r(c)}.find(${cb(c, 0, T.bool)})`, nullableElem(c)) },
+    [`${A}.find`]: {
+      call: (c) => {
+        if (!optElem(c)) return fresh(`${r(c)}.find(${cb(c, 0, T.bool)})`, nullableElem(c));
+        // T | undefined of a number / boolean / value element: Opt<T> (the first element the predicate accepts)
+        const el = elemOf(c);
+        const [a, f, i, o] = [c.e.tmp(), c.e.tmp(), c.e.tmp(), c.e.tmp()];
+        const O = cppType(T.opt(el));
+        return fresh(`({ auto ${a} = ${r(c)}; auto ${f} = ${cb(c, 0, T.bool)}; ${O} ${o}; if (!${a}.isNull()) for (int32_t ${i} = 0; ${i} < ${a}.length(); ${i}++) if ([](auto& g, const auto& x, int32_t j) -> bool { if constexpr (std::is_invocable<decltype(g), decltype(x), int32_t>::value) return g(x, j); else return g(x); }(${f}, ${a}.get(${i}), ${i})) { ${o} = ${O}(${a}.get(${i})); break; } ${o}; })`, T.opt(el));
+      },
+    },
     [`${A}.findIndex`]: { call: (c) => fresh(`${r(c)}.findIndex(${cb(c, 0, T.bool)})`, T.int) },
     [`${A}.some`]: { call: (c) => fresh(`${r(c)}.some(${cb(c, 0, T.bool)})`, T.bool) },
     [`${A}.every`]: { call: (c) => fresh(`${r(c)}.every(${cb(c, 0, T.bool)})`, T.bool) },
-    [`${A}.at`]: { call: (c) => fresh(`${r(c)}.at(${argc(c, 0, T.int)})`, nullableElem(c)) },
+    [`${A}.at`]: {
+      call: (c) => {
+        if (!optElem(c)) return fresh(`${r(c)}.at(${argc(c, 0, T.int)})`, nullableElem(c));
+        const [a, i] = [c.e.tmp(), c.e.tmp()];
+        const O = cppType(T.opt(elemOf(c)));
+        return fresh(`({ auto ${a} = ${r(c)}; int32_t ${i} = ${argc(c, 0, T.int)}; if (${i} < 0 && !${a}.isNull()) ${i} += ${a}.length(); !${a}.isNull() && ${i} >= 0 && ${i} < ${a}.length() ? ${O}(${a}.get(${i})) : ${O}(); })`, T.opt(elemOf(c)));
+      },
+    },
     [`${A}.keys`]: { call: (c) => fresh(`${NS}rt::indices(${r(c)})`, T.array(T.float)) },
     [`${A}.values`]: { call: (c) => fresh(`${r(c)}.slice(0)`, c.recv!.t) },
     [`${A}.flat`]: {
@@ -165,6 +181,24 @@ function cbCmp(c: ApiCtx): string {
   return x.c;
 }
 
+/** T | undefined of an element that has no null (number / boolean / value / enum) used where undefined matters: Opt<T> */
+function optElem(c: ApiCtx): boolean {
+  const el = elemOf(c);
+  if (isNullable(el) || !OPT_KINDS.has(el.k)) return false;
+  const ts = c.e.ts;
+  let p = c.node.parent;
+  while (p && ts.isParenthesizedExpression(p)) p = p.parent;
+  return !(p && (ts.isNonNullExpression(p) || ts.isExpressionStatement(p)));
+}
+const OPT_KINDS = new Set(['float', 'int', 'bool', 'enum', 'value', 'string']);
+/** pop / shift: the element, or Opt<T> when undefined matters (`has` = the C++ test that there is one) */
+function maybeElem(c: ApiCtx, take: (a: string) => string, has: (a: string) => string): Expr {
+  if (!optElem(c)) return fresh(take(r(c)), nullableElem(c));
+  const a = c.e.tmp();
+  const O = cppType(T.opt(elemOf(c)));
+  return fresh(`({ auto ${a} = ${r(c)}; !${a}.isNull() && ${has(a)} ? ${O}(${take(a)}) : ${O}(); })`, T.opt(elemOf(c)));
+}
+
 /** pop / shift / find: T | undefined — only for element types with a null */
 function nullableElem(c: ApiCtx): CType {
   const el = elemOf(c);
@@ -191,7 +225,11 @@ function mapEntries(M: string): Record<string, ApiEntry> {
         const ts = c.e.ts;
         let p = c.node.parent;
         while (p && ts.isParenthesizedExpression(p)) p = p.parent;
-        if (!isNullable(t.val) && !(p && ts.isNonNullExpression(p))) return c.e.error(c.node, `Map.get may return undefined, which ${describe(t.val)} cannot hold: use map.get(k) ?? default, or check has(k) and add '!'`);
+        if (!isNullable(t.val) && !(p && ts.isNonNullExpression(p))) {
+          // V | undefined of a number / boolean / value: Opt<V>
+          if (OPT_KINDS.has(t.val.k)) return fresh(`${NS}rt::getOpt(${r(c)}, ${argc(c, 0, t.key)})`, T.opt(t.val));
+          return c.e.error(c.node, `Map.get may return undefined, which ${describe(t.val)} cannot hold: use map.get(k) ?? default, or check has(k) and add '!'`);
+        }
         return fresh(`${r(c)}.get(${argc(c, 0, t.key)})`, t.val);
       },
     },
@@ -356,7 +394,16 @@ export const LIB_API: Record<string, ApiEntry> = {
   'Math.abs': sfn('::std::fabs', [T.float], T.float),
   'Math.atan2': sfn('::std::atan2', [T.float, T.float], T.float),
   'Math.pow': sfn('::std::pow', [T.float, T.float], T.float),
-  'Math.hypot': { call: (c) => (c.args.length === 2 ? fresh(`::std::hypot(${argc(c, 0, T.float)}, ${argc(c, 1, T.float)})`, T.float) : c.e.error(c.node, 'Math.hypot with 2 arguments only')) },
+  'Math.hypot': {
+    call: (c) => {
+      if (c.args.length === 2) return fresh(`::std::hypot(${argc(c, 0, T.float)}, ${argc(c, 1, T.float)})`, T.float);
+      if (c.args.some((a) => c.e.ts.isSpreadElement(a))) return c.e.error(c.node, 'Math.hypot(...spread) is not supported');
+      if (!c.args.length) return fresh('0.0f', T.float);
+      // sqrt of the sum of squares (each argument evaluated once)
+      const ts = c.args.map(() => c.e.tmp());
+      return fresh(`({ ${ts.map((t, i) => `float ${t} = ${argc(c, i, T.float)};`).join(' ')} ::std::sqrt(${ts.map((t) => `${t} * ${t}`).join(' + ')}); })`, T.float);
+    },
+  },
   'Math.round': sfn('~rt::jsRound', [T.float], T.float),
   'Math.sign': sfn('~rt::jsSign', [T.float], T.float),
   'Math.min': { call: (c) => (c.args.length < 2 ? c.e.error(c.node, 'Math.min needs 2+ arguments') : fresh(`${NS}rt::jsMin(${c.args.map((_, i) => argc(c, i, T.float)).join(', ')})`, T.float)) },

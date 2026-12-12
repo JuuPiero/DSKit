@@ -2620,7 +2620,7 @@ export class TsCppCompiler {
 
   // ---------------------------------------------------------------- locals
 
-  protected tmp(): string {
+  tmp(): string {
     return `t${++this.tmpN}_`;
   }
 
@@ -4608,7 +4608,30 @@ export class TsCppCompiler {
         if (args.length === 1) return { c: `${cppType(t)}::withLength(${this.coerce(this.expr(args[0], T.int), T.int, args[0])})`, t, fresh: true };
       }
       if ((t.k === 'map' || t.k === 'set') && args.length === 0) return { c: `${cppType(t)}::create()`, t, fresh: true };
-      if (t.k !== 'error') return this.error(n, `new ${name}(...) with arguments is not supported (create it empty, then fill it)`);
+      if (t.k === 'set' && args.length === 1) {
+        // new Set(array): created empty, then filled (GCC statement expression)
+        const src = this.expr(args[0], { k: 'array', elem: t.elem });
+        if (src.t.k === 'error') return { c: '0', t };
+        if (src.t.k === 'array') {
+          const s = this.tmp();
+          const a = this.tmp();
+          const i = this.tmp();
+          const el = this.coerce({ c: `${a}.get(${i})`, t: src.t.elem }, t.elem, args[0]);
+          return { c: `({ auto ${s} = ${cppType(t)}::create(); auto ${a} = ${src.c}; if (!${a}.isNull()) for (int32_t ${i} = 0; ${i} < ${a}.length(); ${i}++) ${s}.add(${el}); ${s}; })`, t, fresh: true };
+        }
+      }
+      if (t.k === 'map' && args.length === 1 && ts.isArrayLiteralExpression(args[0])
+        && args[0].elements.every((e) => ts.isArrayLiteralExpression(e) && e.elements.length === 2 && !e.elements.some(ts.isSpreadElement))) {
+        // new Map([[k, v], ...]) with literal entries: created empty, then set one by one
+        const m = this.tmp();
+        const sets = args[0].elements.map((e) => {
+          const [k, v] = (e as TS.ArrayLiteralExpression).elements;
+          this.noteEscape(v);
+          return `${m}.set(${this.coerce(this.expr(k, t.key), t.key, k)}, ${this.coerce(this.expr(v, t.val), t.val, v)}); `;
+        });
+        return { c: `({ auto ${m} = ${cppType(t)}::create(); ${sets.join('')}${m}; })`, t, fresh: true };
+      }
+      if (t.k !== 'error') return this.error(n, `new ${name}(...) with arguments is not supported (create it empty, then fill it; new Map takes a literal list of [key, value] pairs)`);
       return { c: '0', t };
     }
     return this.error(n, `new ${name || n.expression.getText()}() is not supported`);
@@ -4961,8 +4984,8 @@ export class TsCppCompiler {
     }
     const sig = this.checker.getSignatureFromDeclaration(f);
     const params = f.parameters.map((p) => this.paramInfo(p));
-    let ret = sig ? this.mapType(sig.getReturnType(), f, 'return type of the closure') : T.void;
-    if (expected?.k === 'func' && expected.ret.k === 'void') ret = T.void;
+    // a predicate (filter / some / find...) may return any truthy value (`x && cand(x)`): its result is a boolean
+    let ret = expected?.k === 'func' && (expected.ret.k === 'void' || expected.ret.k === 'bool') ? expected.ret : sig ? this.mapType(sig.getReturnType(), f, 'return type of the closure') : T.void;
     const outer = this.fn;
     const ctx = this.newFn('lambda', outer.cls, outer.isStatic, ret, f, outer);
     if (outer.hoisted) {
@@ -4986,7 +5009,9 @@ export class TsCppCompiler {
       bodyCode = ret.k === 'void' ? `{ ${boxes}${boxes ? ' ' : ''}${this.exprCodeFrom(x)}; }` : `{ ${boxes}${boxes ? ' ' : ''}return ${this.coerce(x, ret, f.body!)}; }`;
     }
     this.fn = outer;
-    const t: CType = { k: 'func', params: params.map((p) => p.t), ret };
+    // fewer parameters than the callee passes (`sort(() => rnd() - 0.5)`): unnamed extra C++ parameters
+    const extra = expected?.k === 'func' && expected.params.length > params.length ? expected.params.slice(params.length) : [];
+    const t: CType = { k: 'func', params: [...params.map((p) => p.t), ...extra], ret };
     // inside a generator / async frame: the frame may be gone when the closure runs — copy `self`
     // (raw, like `this` in methods) and the frame locals it uses
     // (a closure of a module variable / default value: namespace scope, nothing to capture)
@@ -4997,7 +5022,7 @@ export class TsCppCompiler {
       for (const n of ctx.frameCaptures ?? []) parts.push(`${n} = ${n}`);
       cap = parts.join(', ');
     }
-    return { c: `[${cap}](${params.map((p) => `${cppParamType(p.t)} ${p.cpp}`).join(', ')}) mutable -> ${cppType(ret)} ${bodyCode}`, t };
+    return { c: `[${cap}](${[...params.map((p) => `${cppParamType(p.t)} ${p.cpp}`), ...extra.map((x) => cppParamType(x))].join(', ')}) mutable -> ${cppType(ret)} ${bodyCode}`, t };
   }
 
   protected exprCodeFrom(x: Expr): string {
@@ -5423,12 +5448,15 @@ function assemble(self: TsCppCompiler, headerName: string): { header: string; so
     const def = (me.classDefs.get(c) as () => string)();
     h.push(c.isScript ? def : `namespace ${c.module.nsName} {\n${def}\n}`);
   }
-  for (const [ns, m] of modules) {
-    if (!m.protos.length) continue;
-    h.push(`namespace ${ns} {`);
-    h.push(...m.protos);
-    h.push('}');
-  }
+  // module variables first (every module's): a function's default argument may name one of another module
+  for (const vars of [true, false])
+    for (const [ns, m] of modules) {
+      const ps = m.protos.filter((p) => p.startsWith('extern ') === vars);
+      if (!ps.length) continue;
+      h.push(`namespace ${ns} {`);
+      h.push(...ps);
+      h.push('}');
+    }
   for (const t of me.templateDefs as string[]) h.push(t.replace(/^(template <[^>]*>\n)+/, (m) => m) + '\n');
   h.push(...self.headerTail());
   h.push('}  // namespace game');
