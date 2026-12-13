@@ -3895,7 +3895,8 @@ export class TsCppCompiler {
     }
     // engine / lib names used as values: classes (typeref) and constants
     const key = this.apiKey(sym);
-    if (key && this.profile.api[key]?.get) return this.profile.api[key].get!(this.apiCtx(id, null, null, []));
+    const valueEntry = this.apiEntry(key, sym, this.declOf(sym));
+    if (valueEntry?.get) return valueEntry.get(this.apiCtx(id, null, null, []));
     const tref = this.engineTypeRef(sym, id);
     if (tref) return tref;
     void expected;
@@ -4385,7 +4386,8 @@ export class TsCppCompiler {
         return { c: `${info.cpp}(${this.args(c.arguments, m.params, c)})`, t: m.ret, fresh: true };
       }
       const key = this.apiKey(sym);
-      if (key && !this.findLocal(sym!) && this.profile.api[key]?.call) return this.profile.api[key].call!(this.apiCtx(c, null, null, c.arguments));
+      const fnEntry = key && !this.findLocal(sym!) ? this.apiEntry(key, sym, this.declOf(sym)) : undefined;
+      if (fnEntry?.call) return fnEntry.call(this.apiCtx(c, null, null, c.arguments));
     }
     // calling a function value
     const f = this.expr(callee);
