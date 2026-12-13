@@ -498,6 +498,7 @@ bool WebSocket::connect(const char* url) {
     abort();
     error_.clear();
     closeCode_ = 0;
+    closeReason_.clear();
     server_ = false;
     std::string u = url ? url : "";
     if (u.compare(0, 6, "wss://") == 0) {
@@ -534,6 +535,7 @@ void WebSocket::acceptSocket(TcpSocket&& s, uint32_t ip, const std::string& expe
     abort();
     error_.clear();
     closeCode_ = 0;
+    closeReason_.clear();
     server_ = true;
     sock_ = std::move(s);
     peerIp_ = ip;
@@ -565,6 +567,9 @@ void WebSocket::readIn() {
     for (int guard = 0; guard < 256; guard++) {
         int n = sock_.recv(buf, sizeof buf);
         if (n < 0) {
+            // frames that arrived with the end of the stream are still read (a close frame + FIN in one burst)
+            if (state_ == Open || state_ == Closing) parseFrames();
+            if (state_ == Closed) return;
             if (state_ == Closing) {
                 sock_.close();
                 state_ = Closed;
@@ -749,6 +754,7 @@ bool WebSocket::parseFrames() {
                 break;
             case 0x8: {  // close: answer it, then the socket closes
                 closeCode_ = len >= 2 ? (uint16_t)(payload[0] << 8 | payload[1]) : 1005;
+                closeReason_.assign((const char*)payload + (len > 2 ? 2 : len), (const char*)payload + len);
                 if (state_ == Open) {
                     uint8_t c[2] = {(uint8_t)(closeCode_ >> 8), (uint8_t)closeCode_};
                     queueFrame(0x8, c, len >= 2 ? 2 : 0);
@@ -880,6 +886,248 @@ void WebSocketServer::close() {
     for (WebSocket* ws : pending_) delete ws;
     pending_.clear();
     sock_.close();
+}
+
+// ---------------------------------------------------------------- HTTP client
+
+static const size_t MAX_HTTP_BODY = 64u << 20;  // 64 MB
+
+void HttpRequest::abort() {
+    sock_.close();
+    if (!finished()) state_ = Idle;
+}
+
+void HttpRequest::fail(const char* why) {
+    if (error_.empty()) error_ = why && *why ? why : "network error";
+    sock_.close();
+    state_ = Failed;
+}
+
+std::string HttpRequest::header(const char* name) const {
+    std::string n = lower(name ? name : ""), out;
+    for (auto& h : respHeaders_)
+        if (h.first == n) out += (out.empty() ? "" : ", ") + h.second;
+    return out;
+}
+
+// connects to `url` and queues the request (method_ / reqHeaders_ / reqBody_)
+bool HttpRequest::open(const std::string& u) {
+    sock_.close();
+    if (u.compare(0, 8, "https://") == 0) {
+        fail("https:// (TLS) is not supported: use http://");
+        return false;
+    }
+    if (u.compare(0, 7, "http://") != 0) {
+        fail("the URL must start with http://");
+        return false;
+    }
+    std::string rest = u.substr(7);
+    size_t slash = rest.find_first_of("/?#");
+    std::string hostPort = slash == std::string::npos ? rest : rest.substr(0, slash);
+    path_ = slash == std::string::npos ? "/" : rest.substr(slash);
+    size_t hash = path_.find('#');
+    if (hash != std::string::npos) path_.resize(hash);
+    if (path_.empty() || path_[0] != '/') path_ = "/" + path_;
+    size_t at = hostPort.rfind('@');  // user:pass@ is not sent
+    if (at != std::string::npos) hostPort = hostPort.substr(at + 1);
+    size_t colon = hostPort.rfind(':');
+    host_ = colon == std::string::npos ? hostPort : hostPort.substr(0, colon);
+    port_ = colon == std::string::npos ? 80 : (uint16_t)atoi(hostPort.c_str() + colon + 1);
+    if (host_.empty()) {
+        fail("no host in the URL");
+        return false;
+    }
+    url_ = u;
+    if (!init()) {
+        fail(lastError());
+        return false;
+    }
+    if (!sock_.connect(host_.c_str(), port_)) {
+        fail(lastError());
+        return false;
+    }
+    std::string head = method_ + " " + path_ + " HTTP/1.1\r\nHost: " + host_;
+    if (port_ != 80) head += ":" + std::to_string(port_);
+    head += "\r\nConnection: close\r\n";
+    bool hasAccept = false;
+    for (auto& h : reqHeaders_) {
+        std::string n = lower(h.first);
+        if (n == "host" || n == "connection" || n == "content-length" || n == "transfer-encoding") continue;
+        if (n == "accept") hasAccept = true;
+        head += h.first + ": " + h.second + "\r\n";
+    }
+    if (!hasAccept) head += "Accept: */*\r\n";
+    bool bodyMethod = method_ != "GET" && method_ != "HEAD";
+    if (!reqBody_.empty() || bodyMethod) head += "Content-Length: " + std::to_string(reqBody_.size()) + "\r\n";
+    head += "\r\n";
+    out_.assign(head.begin(), head.end());
+    if (bodyMethod) out_.insert(out_.end(), reqBody_.begin(), reqBody_.end());
+    outAt_ = 0;
+    in_.clear();
+    body_.clear();
+    respHeaders_.clear();
+    headDone_ = chunked_ = noBody_ = false;
+    contentLength_ = -1;
+    status_ = 0;
+    statusText_.clear();
+    state_ = Connecting;
+    return true;
+}
+
+bool HttpRequest::start(const char* method, const char* url, const HeaderList& headers, const uint8_t* body, size_t n) {
+    abort();
+    error_.clear();
+    redirects_ = 0;
+    method_ = method && *method ? method : "GET";
+    for (char& c : method_) c = (char)toupper((unsigned char)c);
+    reqHeaders_ = headers;
+    reqBody_.assign(body, body + (body ? n : 0));
+    return open(url ? url : "");
+}
+
+bool HttpRequest::parseHead() {
+    auto it = std::search(in_.begin(), in_.end(), "\r\n\r\n", "\r\n\r\n" + 4);
+    if (it == in_.end()) {
+        if (in_.size() > MAX_HEADER) fail("bad HTTP response");
+        return false;
+    }
+    size_t headLen = (size_t)(it - in_.begin()) + 4;
+    std::string head(in_.begin(), in_.begin() + (long)headLen);
+    in_.erase(in_.begin(), in_.begin() + (long)headLen);
+    // status line: HTTP/1.1 200 OK
+    size_t eol = head.find("\r\n");
+    std::string line = head.substr(0, eol);
+    size_t sp = line.find(' ');
+    if (line.compare(0, 5, "HTTP/") != 0 || sp == std::string::npos) {
+        fail("bad HTTP response");
+        return false;
+    }
+    status_ = atoi(line.c_str() + sp + 1);
+    size_t sp2 = line.find(' ', sp + 1);
+    statusText_ = sp2 == std::string::npos ? "" : line.substr(sp2 + 1);
+    // 1xx (100 Continue...): skip, the real head follows
+    if (status_ >= 100 && status_ < 200) return parseHead();
+    size_t at = eol + 2;
+    while (at < head.size()) {
+        size_t end = head.find("\r\n", at);
+        if (end == std::string::npos || end == at) break;
+        std::string l = head.substr(at, end - at);
+        at = end + 2;
+        size_t colon = l.find(':');
+        if (colon == std::string::npos) continue;
+        size_t v = colon + 1, e = l.size();
+        while (v < e && (l[v] == ' ' || l[v] == '\t')) v++;
+        while (e > v && (l[e - 1] == ' ' || l[e - 1] == '\t')) e--;
+        respHeaders_.emplace_back(lower(l.substr(0, colon)), l.substr(v, e - v));
+    }
+    chunked_ = lower(header("transfer-encoding")).find("chunked") != std::string::npos;
+    std::string cl = header("content-length");
+    contentLength_ = !chunked_ && !cl.empty() ? strtoll(cl.c_str(), nullptr, 10) : -1;
+    noBody_ = method_ == "HEAD" || status_ == 204 || status_ == 304;
+    headDone_ = true;
+    return true;
+}
+
+// moves received bytes into body_; true once the body is complete
+bool HttpRequest::parseBody(bool closed) {
+    if (noBody_) return true;
+    if (!chunked_) {
+        body_.insert(body_.end(), in_.begin(), in_.end());
+        in_.clear();
+        if (contentLength_ >= 0 && (int64_t)body_.size() >= contentLength_) {
+            body_.resize((size_t)contentLength_);
+            return true;
+        }
+        return closed;
+    }
+    // chunked: <hex size>[;ext]\r\n<data>\r\n ... 0\r\n[trailers]\r\n
+    for (;;) {
+        auto it = std::search(in_.begin(), in_.end(), "\r\n", "\r\n" + 2);
+        if (it == in_.end()) return false;
+        std::string sizeLine(in_.begin(), it);
+        size_t n = (size_t)strtoul(sizeLine.c_str(), nullptr, 16);
+        size_t lineLen = (size_t)(it - in_.begin()) + 2;
+        if (n == 0) return true;  // trailers ignored
+        if (in_.size() < lineLen + n + 2) return false;
+        body_.insert(body_.end(), in_.begin() + (long)lineLen, in_.begin() + (long)(lineLen + n));
+        in_.erase(in_.begin(), in_.begin() + (long)(lineLen + n + 2));
+    }
+}
+
+void HttpRequest::finish() {
+    sock_.close();
+    // redirects
+    std::string loc = header("location");
+    if ((status_ == 301 || status_ == 302 || status_ == 303 || status_ == 307 || status_ == 308) && !loc.empty()) {
+        if (++redirects_ > 10) {
+            fail("too many redirects");
+            return;
+        }
+        std::string next = loc;
+        if (loc.compare(0, 7, "http://") != 0 && loc.compare(0, 8, "https://") != 0) {
+            std::string origin = "http://" + host_ + (port_ != 80 ? ":" + std::to_string(port_) : "");
+            if (loc[0] == '/') next = origin + loc;
+            else {
+                std::string dir = path_.substr(0, path_.find('?'));
+                dir = dir.substr(0, dir.rfind('/') + 1);
+                next = origin + dir + loc;
+            }
+        }
+        if (status_ == 303 || ((status_ == 301 || status_ == 302) && method_ == "POST")) {
+            method_ = "GET";
+            reqBody_.clear();
+        }
+        open(next);
+        return;
+    }
+    state_ = Done;
+}
+
+void HttpRequest::update() {
+    for (int guard = 0; guard < 4 && !finished() && state_ != Idle; guard++) {
+        if (state_ == Connecting) {
+            int r = sock_.pollConnect();
+            if (r < 0) return fail(lastError());
+            if (r == 0) return;
+            state_ = Sending;
+        }
+        if (state_ == Sending) {
+            while (outAt_ < out_.size()) {
+                int n = sock_.send(out_.data() + outAt_, (int)std::min<size_t>(out_.size() - outAt_, 65536));
+                if (n < 0) return fail(lastError());
+                if (n == 0) return;
+                outAt_ += (size_t)n;
+            }
+            out_.clear();
+            outAt_ = 0;
+            state_ = Receiving;
+        }
+        if (state_ == Receiving) {
+            uint8_t buf[8192];
+            bool closed = false;
+            for (int g = 0; g < 256; g++) {
+                int n = sock_.recv(buf, sizeof buf);
+                if (n < 0) {
+                    closed = true;
+                    break;
+                }
+                if (n == 0) break;
+                in_.insert(in_.end(), buf, buf + n);
+                if (in_.size() + body_.size() > MAX_HTTP_BODY) return fail("response too large");
+            }
+            if (!headDone_ && !parseHead()) {
+                if (closed && state_ != Failed) fail(in_.empty() ? "the server closed the connection" : "bad HTTP response");
+                return;
+            }
+            if (state_ == Failed) return;
+            if (parseBody(closed)) {
+                finish();
+                continue;  // a redirect connects again
+            }
+            if (closed) return fail("the connection closed before the end of the response");
+            return;
+        }
+    }
 }
 
 }  // namespace net

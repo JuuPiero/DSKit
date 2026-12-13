@@ -1,5 +1,6 @@
 // DSKit - networking: non-blocking TCP / UDP sockets (3DS soc:u, host BSD sockets / Winsock) and WebSocket
-// connections (RFC 6455: client + server, binary / text messages, ping / close; no TLS, no extensions).
+// connections (RFC 6455: client + server, binary / text messages, ping / close; no TLS, no extensions), HTTP/1.1
+// requests (client, http:// only).
 //
 // Everything is polled from the game loop: nothing blocks, nothing runs on another thread. Call `update()`
 // of a WebSocket / WebSocketServer once per frame (it moves the queued bytes both ways), then read the
@@ -105,6 +106,8 @@ public:
     const std::string& error() const { return error_; }
     // Close code the peer sent (0 = none).
     uint16_t closeCode() const { return closeCode_; }
+    // Reason text of the peer's close frame (UTF-8, empty = none).
+    const std::string& closeReason() const { return closeReason_; }
     // Server side: the request path ("/game").
     const std::string& path() const { return path_; }
     uint32_t peerIp() const { return peerIp_; }
@@ -126,7 +129,7 @@ private:
     TcpSocket sock_;
     State state_ = Closed;
     bool server_ = false;
-    std::string host_, path_, key_, expectPath_, error_;
+    std::string host_, path_, key_, expectPath_, error_, closeReason_;
     uint16_t port_ = 0, closeCode_ = 0;
     uint32_t peerIp_ = 0;
     double closingSince_ = 0;
@@ -158,6 +161,59 @@ private:
     TcpSocket sock_;
     std::string path_;
     std::vector<WebSocket*> pending_;
+};
+
+// One HTTP/1.1 request (client), non-blocking: `start`, then `update()` once per frame until `finished()`.
+// http:// only (no TLS); `Connection: close` (one socket per request); bodies by Content-Length, chunked or
+// until the server closes; redirects (301 / 302 / 303 → GET, 307 / 308 keep method and body) followed up to 10.
+class HttpRequest {
+public:
+    enum State : uint8_t { Idle, Connecting, Sending, Receiving, Done, Failed };
+    using HeaderList = std::vector<std::pair<std::string, std::string>>;
+
+    HttpRequest() = default;
+    ~HttpRequest() { abort(); }
+    HttpRequest(const HttpRequest&) = delete;
+    HttpRequest& operator=(const HttpRequest&) = delete;
+
+    // false (error()) when the URL can't be used or the connection can't start
+    bool start(const char* method, const char* url, const HeaderList& headers, const uint8_t* body, size_t n);
+    void update();
+    void abort();
+    State state() const { return state_; }
+    bool finished() const { return state_ == Done || state_ == Failed; }
+    // the response (state Done)
+    int status() const { return status_; }
+    const std::string& statusText() const { return statusText_; }
+    // the final URL (after redirects)
+    const std::string& url() const { return url_; }
+    bool redirected() const { return redirects_ > 0; }
+    // response headers in arrival order, names in lower case
+    const HeaderList& headers() const { return respHeaders_; }
+    // a response header ("" when absent; several: joined with ", " like fetch's Headers.get)
+    std::string header(const char* name) const;
+    const std::vector<uint8_t>& body() const { return body_; }
+    std::vector<uint8_t>& body() { return body_; }
+    const std::string& error() const { return error_; }
+
+private:
+    bool open(const std::string& url);
+    void fail(const char* why);
+    bool parseHead();
+    bool parseBody(bool closed);
+    void finish();
+
+    TcpSocket sock_;
+    HeaderList reqHeaders_, respHeaders_;
+    std::string method_, url_, host_, path_, statusText_, error_;
+    std::vector<uint8_t> reqBody_, out_, in_, body_;
+    size_t outAt_ = 0;
+    int64_t contentLength_ = -1;
+    int status_ = 0;
+    int redirects_ = 0;
+    uint16_t port_ = 0;
+    State state_ = Idle;
+    bool headDone_ = false, chunked_ = false, noBody_ = false;
 };
 
 // helpers (also used by tests)

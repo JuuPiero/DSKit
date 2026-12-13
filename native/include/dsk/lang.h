@@ -311,7 +311,7 @@ template <class I> class IRef;
 
 class Date;
 namespace rt {
-inline void appendTo(StrBuf& b, const String& s) { b.append(s.c_str(), s.length()); }
+inline void appendTo(StrBuf& b, const String& s) { if (s == nullptr) b.append("null"); else b.append(s.c_str(), s.length()); }  // `${null}` = "null"
 inline void appendTo(StrBuf& b, const char* s) { b.append(s ? s : "null"); }
 inline void appendTo(StrBuf& b, const std::string& s) { b.append(s.data(), (int32_t)s.size()); }
 inline void appendTo(StrBuf& b, float v) { char t[32]; int32_t n = formatNumber(v, t); b.append(t, n); }
