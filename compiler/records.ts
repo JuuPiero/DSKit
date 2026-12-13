@@ -207,8 +207,10 @@ export function transformRecords(ts: typeof TS, program: TS.Program, files: Set<
     const own = (text: string) => r.tparams.reduce((t, p) => t.replace(new RegExp(`\\b${p}\\b`, 'g'), `B_${p}`), text);
     const tp = r.tparams.length ? `<${r.tparams.join(', ')}>` : '';
     const ntp = r.tparams.length ? `<${r.tparams.map((p) => `B_${p}`).join(', ')}>` : '';
-    const params = r.members.map((m) => `${m.name}: ${own(fieldType(m))}`).join(', ');
-    const sets = r.members.map((m) => `o.${m.name} = ${m.name};`).join(' ');
+    // a member named like a JS reserved word (`if` in data) is fine as a property, not as a parameter
+    const arg = (n: string) => (JS_RESERVED.has(n) ? `${n}_` : n);
+    const params = r.members.map((m) => `${arg(m.name)}: ${own(fieldType(m))}`).join(', ');
+    const sets = r.members.map((m) => `o.${m.name} = ${arg(m.name)};`).join(' ');
     const text = `${exported}class ${r.name}${tp} { ${fields} static ${LOWERING.prefix}New${ntp}(${params}): ${r.name}${ntp} { const o = new ${r.name}${ntp}(); ${sets} return o; } }`;
     return keepLines(sf.text.slice(d.getStart(sf), d.getEnd()), text);
   };
@@ -248,3 +250,6 @@ export function transformRecords(ts: typeof TS, program: TS.Program, files: Set<
   }
   return out;
 }
+
+/** Words JavaScript refuses as parameter names. */
+const JS_RESERVED = new Set(['break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do', 'else', 'enum', 'export', 'extends', 'false', 'finally', 'for', 'function', 'if', 'import', 'in', 'instanceof', 'new', 'null', 'return', 'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield', 'let', 'static', 'implements', 'interface', 'package', 'private', 'protected', 'public', 'await']);
