@@ -21,6 +21,8 @@ export interface DSKitPaths {
   audioSources: string[];
   /** decoders of compressed clips, compiled only when a clip needs them (they register themselves) */
   audioDecoders: { ogg: string; mp3: string };
+  /** dsk/net.h (TCP / UDP sockets, WebSocket client + server): apps that use the network (3DS: soc:u, link nothing more; host: Winsock needs -lws2_32) */
+  netSources: string[];
 }
 
 export function dskitPaths(root: string): DSKitPaths {
@@ -33,6 +35,7 @@ export function dskitPaths(root: string): DSKitPaths {
     langSources: [path.join(src, 'lang.cpp')],
     audioSources: [path.join(src, 'audio.cpp')],
     audioDecoders: { ogg: path.join(src, 'audio_ogg.cpp'), mp3: path.join(src, 'audio_mp3.cpp') },
+    netSources: [path.join(src, 'net.cpp')],
   };
 }
 
