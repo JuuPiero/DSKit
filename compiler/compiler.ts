@@ -295,6 +295,8 @@ export interface MethodInfo {
   lifecycle: boolean;
   /** the message's argument types (EngineProfile.messageArgs / classMessageArgs) when it takes arguments */
   messageArg?: string | string[];
+  /** `abstract m(): T;`: a pure virtual member (no body) */
+  abstract?: boolean;
 }
 
 export interface AccessorInfo {
@@ -462,7 +464,7 @@ export class TsCppCompiler {
   // output pieces
   protected readonly classDefs = new Map<ClassInfo, () => string>();
   protected readonly enumDefs: { e: EnumInfo; text: string }[] = [];
-  protected readonly protos: { m: ModuleInfo; text: string }[] = [];
+  protected readonly protos: { m: ModuleInfo; text: string; early?: boolean }[] = [];
   protected readonly varDefs: string[] = [];
   protected readonly frameDefs: string[] = [];
   protected readonly methodDefs: string[] = [];
@@ -1025,6 +1027,11 @@ export class TsCppCompiler {
       return this.error(node, `${what}: type '${this.checker.typeToString(t)}' is not supported`).t;
     }
     if (t.flags & F.TypeParameter) {
+      // the polymorphic `this` type (`set(...): this`): the class it is used in
+      if ((t as TS.TypeParameter & { isThisType?: boolean }).isThisType) {
+        const c = this.checker.getBaseConstraintOfType(t);
+        if (c && c !== t) return this.mapType(c, node, what);
+      }
       const d = this.declOf(t.symbol);
       if (d && ts.isTypeParameterDeclaration(d) && this.isProjectFile(d.getSourceFile())) return { k: 'tparam', name: d.name.text };
       return this.error(node, `${what}: type parameter '${t.symbol?.name}' is not supported here`).t;
@@ -1113,6 +1120,11 @@ export class TsCppCompiler {
     return null;
   }
   /** extra declarations of a behaviour class (EngineProfile.behaviourBase): forwarders from the runtime's hooks */
+  /** A read-only property the engine's script base gives a script class (an expression on `this`), for interface members it implements; undefined = none. */
+  protected engineBaseProperty(_ci: ClassInfo, _name: string): { c: string; t: CType } | undefined {
+    return undefined;
+  }
+
   protected behaviourMembers(_ci: ClassInfo): string[] {
     return [];
   }
@@ -1231,7 +1243,18 @@ export class TsCppCompiler {
       } else if (ts.isMethodDeclaration(mem)) {
         const name = mem.name.getText();
         if (!ts.isIdentifier(mem.name)) { this.error(mem.name, 'computed method names are not supported'); continue; }
-        if (!mem.body) continue; // overload signature / abstract
+        if (!mem.body) {
+          // abstract methods: pure virtual (subclasses override them); else an overload signature
+          if (this.hasModifier(mem, ts.SyntaxKind.AbstractKeyword) && !this.hasModifier(mem, ts.SyntaxKind.StaticKeyword)) {
+            const m = this.methodInfo(mem, name, ci);
+            if (m) {
+              m.abstract = true;
+              m.virtual = true;
+              ci.methods.push(m);
+            }
+          }
+          continue;
+        }
         if (ci.isScript && this.profile.editorOnlyMethods.includes(name)) continue; // called by the editor only (Gizmos / Handles)
         const m = this.methodInfo(mem, name, ci);
         if (m) ci.methods.push(m);
@@ -1765,6 +1788,17 @@ export class TsCppCompiler {
           const t = this.subst(m.ret, map);
           const field = ci.fields.find((x) => x.name === m.name) ?? this.inheritedField(ci, m.name);
           const acc = field ? undefined : this.findAccessor(ci, m.name, false);
+          // a member of the engine's script base (Pia: MonoBehaviour.gameObject)
+          const eng = field || acc ? undefined : this.engineBaseProperty(ci, m.name);
+          if (eng && m.readonly) {
+            if (cppType(eng.t) !== cppType(t)) {
+              this.error(ci.node.name ?? ci.node, `${ci.name}.${m.name}: ${describe(eng.t)} differs from ${it.info.name}.${m.name} (${describe(t)})`);
+              continue;
+            }
+            decls.push(`${cppType(t)} ${m.cpp}_get_() override;`);
+            defs.push(`${cppType(t)} ${cls}::${m.cpp}_get_() { return ${eng.c}; }`);
+            continue;
+          }
           if (!field && !acc) {
             this.error(ci.node.name ?? ci.node, `'${ci.name}' implements ${it.info.name} but has no field / accessor '${m.name}'`);
             continue;
@@ -1837,8 +1871,11 @@ export class TsCppCompiler {
     const mutated = v.t.k === 'value' && !!sym && this.program.getSourceFiles().some((sf) => this.isProjectFile(sf) && this.mutatesInPlace(sf, sym));
     const constQ = v.isConst && !mutated && (v.t.k === 'float' || v.t.k === 'int' || v.t.k === 'bool' || v.t.k === 'value' || v.t.k === 'string' || v.t.k === 'enum') ? 'const ' : '';
     const local = this.varLocal(d);
-    this.protos.push({ m: v.module, text: `extern ${constQ}${cppType(v.t)} ${local};` });
-    this.varDefs.push(`namespace game { namespace ${v.module.nsName} { ${constQ}${cppType(v.t)} ${local} = ${init}; } }`);
+    const early = v.t.k === 'float' || v.t.k === 'int' || v.t.k === 'bool' || v.t.k === 'string' || v.t.k === 'enum';
+    this.protos.push({ m: v.module, text: `extern ${constQ}${cppType(v.t)} ${local};`, early });
+    // GCC statement expressions aren't allowed at namespace scope: such initializers run inside a lambda
+    const initC = init.includes('({') ? `[]() -> ${cppType(v.t)} { return ${init}; }()` : init;
+    this.varDefs.push(`namespace game { namespace ${v.module.nsName} { ${constQ}${cppType(v.t)} ${local} = ${initC}; } }`);
     void ts;
   }
 
@@ -1906,14 +1943,55 @@ export class TsCppCompiler {
     return found;
   }
 
-  /** A default parameter value compiled inside an instance method of `ci` (it may read `this`). */
-  protected defaultArgIn(p: ParamInfo, ci: ClassInfo, self?: string): string {
+  /**
+   * A default parameter value compiled inside a method of `ci` (it may read `this` unless static) where the
+   * parameters `before` are in scope (`roomId = content.rules.startRoom`) under their C++ names or `as` codes.
+   */
+  protected defaultArgIn(p: ParamInfo, ci: ClassInfo | null, self?: string, before: ParamInfo[] = [], isStatic = false, as?: string[]): string {
     const prev = this.fn;
-    this.fn = this.newFn('method', ci, false, T.void, p.node);
+    this.fn = ci && !isStatic ? this.newFn('method', ci, false, T.void, p.node) : this.newFn('init', ci, true, T.void, p.node);
     if (self) this.fn.self = self;
+    before.forEach((q, i) => {
+      if (q.sym) this.fn.locals.set(q.sym, { cpp: as ? `(${as[i]})` : q.cpp, t: q.t, isParam: true, aliased: false, escapedAt: -1, fn: this.fn });
+    });
     const s = this.coerce(this.expr(p.init!, p.t), p.t, p.init!);
     this.fn = prev;
     return s;
+  }
+
+  /** queues the project declarations an expression names (module variables / functions / classes) */
+  protected requireNamed(e: TS.Node): void {
+    const ts = this.ts;
+    const visit = (n: TS.Node): void => {
+      if (ts.isIdentifier(n)) {
+        const d = this.declOf(this.resolveSymbol(n));
+        if (d && this.isProjectFile(d.getSourceFile()) && (ts.isVariableDeclaration(d) ? ts.isSourceFile(d.parent.parent.parent) : ts.isClassDeclaration(d) || ts.isFunctionDeclaration(d) || ts.isEnumDeclaration(d))) this.require(d);
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(e);
+  }
+
+  /** whether a default value reads one of the function's parameters (`b = a.x`) */
+  usesParams(e: TS.Node, params: ParamInfo[]): boolean {
+    const ts = this.ts;
+    const syms = new Set(params.map((x) => x.sym).filter((x) => !!x));
+    if (!syms.size) return false;
+    let found = false;
+    const visit = (n: TS.Node): void => {
+      if (found) return;
+      if (ts.isIdentifier(n)) {
+        const sym = this.checker.getSymbolAtLocation(n);
+        if (sym && syms.has(sym)) found = true;
+      } else if (!ts.isFunctionExpression(n) && !ts.isFunctionDeclaration(n) && !ts.isClassLike(n)) ts.forEachChild(n, visit);
+    };
+    visit(e);
+    return found;
+  }
+
+  /** a default that can't be a C++ default argument: it reads `this` (instance members) or another parameter */
+  protected forwardedDefault(p: ParamInfo, params: ParamInfo[], isStatic: boolean): boolean {
+    return !!p.init && ((!isStatic && this.usesThis(p.init)) || this.usesParams(p.init, params));
   }
 
   protected defaultArg(p: ParamInfo): string {
@@ -1934,6 +2012,8 @@ export class TsCppCompiler {
     const name = cppIdent(ci.name);
     const ctorParams = ci.ctor ? ci.ctorParams : ci.base && !ci.isScript ? this.inheritedCtorParams(ci) : [];
     const serialized = ci.fields.filter((f) => f.serialized && this.isSerializable(f.t));
+    // default values are compiled at assembly time too: what they name (module constants) must be queued now
+    for (const p of [...ctorParams, ...ci.methods.flatMap((m) => m.params)]) if (p.init) this.requireNamed(p.init);
     // the declaration is built at assembly time: virtual / override flags depend on subclasses analyzed later
     this.classDefs.set(ci, () => {
     const h = new Out();
@@ -1956,23 +2036,37 @@ export class TsCppCompiler {
     h.indent(-1);
     h.line('public:');
     h.indent(1);
-    h.line(`${name}(${ctorParams.map((p) => `${cppParamType(p.t)} ${p.cpp}${p.init ? ' = ' + this.defaultArg(p) : ''}`).join(', ')});`);
+    if (ctorParams.some((p) => this.forwardedDefault(p, ctorParams, true))) {
+      // a default reading another parameter: the full constructor + delegating ones per omitted trailing count
+      h.line(`${name}(${ctorParams.map((p) => `${cppParamType(p.t)} ${p.cpp}`).join(', ')});`);
+      let first = ctorParams.length;
+      while (first > 0 && ctorParams[first - 1].init) first--;
+      for (let k = first; k < ctorParams.length; k++) {
+        const call = ctorParams.map((p, i) => (i < k ? p.cpp : this.defaultArgIn(p, ci, undefined, ctorParams.slice(0, k), true))).join(', ');
+        // defined out of line: a default may read members of classes defined later in the header
+        const ps = ctorParams.slice(0, k).map((p) => `${cppParamType(p.t)} ${p.cpp}`).join(', ');
+        h.line(`${name}(${ps});`);
+        this.pushDef(ci, null, `${this.selfCpp(ci)}::${name}(${ps}) : ${name}(${call}) {}`);
+      }
+    } else h.line(`${name}(${ctorParams.map((p) => `${cppParamType(p.t)} ${p.cpp}${p.init ? ' = ' + this.defaultArg(p) : ''}`).join(', ')});`);
     h.line(`${NS}RefObject::ConstructGuard guard_{this};  // before the fields: their initializers may pass this around`);
     for (const f of ci.fields) h.line(`${cppType(f.t)} ${f.cpp}${f.t.k === 'error' ? '' : '{}'};`);
     for (const f of ci.statics) h.line(`static ${cppType(f.t)} ${f.cpp};`);
     if (this.jsonClasses.has(ci)) for (const l of this.jsonMembers(ci, name)) h.line(l);
     for (const m of ci.methods) {
-      const firstThisDefault = m.isStatic || m.lifecycle || m.tparams?.length ? -1 : m.params.findIndex((p) => p.init && this.usesThis(p.init));
+      const firstThisDefault = m.lifecycle || m.tparams?.length ? -1 : m.params.findIndex((p) => this.forwardedDefault(p, m.params, m.isStatic));
       if (firstThisDefault >= 0) {
         // the full signature without defaults + one inline overload per omitted trailing argument count
         const decl = (p: ParamInfo) => `${p.byRef ? `${cppType(p.t)}&` : cppParamType(p.t)} ${p.cpp}`;
-        const pre = m.virtual || m.override ? 'virtual ' : '';
-        h.line(`${pre}${cppType(m.ret)} ${m.cpp}(${m.params.map(decl).join(', ')})${m.override ? ' override' : ''};`);
+        const pre = m.isStatic ? 'static ' : m.virtual || m.override ? 'virtual ' : '';
+        h.line(`${pre}${cppType(m.ret)} ${m.cpp}(${m.params.map(decl).join(', ')})${m.override ? ' override' : ''}${m.abstract ? ' = 0' : ''};`);
         let first = m.params.length;
         while (first > 0 && m.params[first - 1].init) first--;
         for (let k = first; k < m.params.length; k++) {
-          const call = m.params.map((p, i) => (i < k ? p.cpp : this.defaultArgIn(p, ci))).join(', ');
-          h.line(`${cppType(m.ret)} ${m.cpp}(${m.params.slice(0, k).map(decl).join(', ')}) { return ${m.cpp}(${call}); }`);
+          const call = m.params.map((p, i) => (i < k ? p.cpp : this.defaultArgIn(p, ci, undefined, m.params.slice(0, k), m.isStatic))).join(', ');
+          const ps = m.params.slice(0, k).map(decl).join(', ');
+          h.line(`${m.isStatic ? 'static ' : ''}${cppType(m.ret)} ${m.cpp}(${ps});`);
+          this.pushDef(ci, null, `${cppType(m.ret)} ${this.selfCpp(ci)}::${m.cpp}(${ps}) { return ${m.cpp}(${call}); }`);
         }
         continue;
       }
@@ -1988,7 +2082,7 @@ export class TsCppCompiler {
         continue;
       }
       const pre = m.isStatic ? 'static ' : m.virtual || m.override ? 'virtual ' : '';
-      h.line(`${pre}${cppType(m.ret)} ${m.cpp}(${params})${m.override ? ' override' : ''};`);
+      h.line(`${pre}${cppType(m.ret)} ${m.cpp}(${params})${m.override ? ' override' : ''}${m.abstract ? ' = 0' : ''};`);
     }
     for (const a of ci.accessors) {
       const pre = a.isStatic ? 'static ' : a.virtual || a.override ? 'virtual ' : '';
@@ -2070,7 +2164,7 @@ export class TsCppCompiler {
 
     // ---- methods
     if (ci.tparams.length) for (const m of ci.methods) if (m.kind !== 'normal') this.error(m.node.name ?? m.node, 'generator / async methods of generic classes are not supported');
-    for (const m of ci.methods) this.pushDef(ci, m, this.emitBody(m, ci, `${this.selfCpp(ci)}::${m.cpp}`, `${ci.name}_${m.name}`));
+    for (const m of ci.methods) if (!m.abstract) this.pushDef(ci, m, this.emitBody(m, ci, `${this.selfCpp(ci)}::${m.cpp}`, `${ci.name}_${m.name}`));
     for (const a of ci.accessors) {
       if (a.getter) {
         const m: MethodInfo = { name: a.name, cpp: a.cpp, node: a.getter as unknown as TS.MethodDeclaration, isStatic: a.isStatic, params: [], ret: a.t, kind: 'normal', virtual: false, override: false, lifecycle: false };
@@ -2154,7 +2248,7 @@ export class TsCppCompiler {
           ok = false;
           return;
         }
-        conv.push(p.init ? `(n_ > ${i} ? ${c} : ${this.usesThis(p.init) ? this.defaultArgIn(p, ci, `static_cast<${cls}*>(s_)`) : this.defaultArg(p)})` : c);
+        conv.push(p.init ? `(n_ > ${i} ? ${c} : ${this.forwardedDefault(p, m.params, false) ? this.defaultArgIn(p, ci, `static_cast<${cls}*>(s_)`, m.params.slice(0, i), false, conv.slice(0, i)) : this.defaultArg(p)})` : c);
       });
       if (!ok) continue;
       const fn = `rm_${id}_${m.cpp}`;
@@ -2699,13 +2793,28 @@ export class TsCppCompiler {
       // function declarations are hoisted: emit them first
       const fns = b.statements.filter(ts.isFunctionDeclaration);
       for (const f of fns) this.stmt(f, o);
-      for (const s of b.statements) if (!ts.isFunctionDeclaration(s)) this.stmt(s, o);
+      for (const s of b.statements) {
+        if (ts.isFunctionDeclaration(s)) continue;
+        this.stmt(s, o);
+        // `if (Application.platform === …) return x;`: what follows is dead in this build (may use unavailable API)
+        if (ts.isIfStatement(s) && this.foldedExit(s)) break;
+      }
       if (braces) o.close();
     } else {
       if (braces) o.open('{');
       this.stmt(b, o);
       if (braces) o.close();
     }
+  }
+
+  /** An `if` on a build constant whose live branch always leaves (return / throw at its end). */
+  protected foldedExit(s: TS.IfStatement): boolean {
+    const ts = this.ts;
+    const known = this.buildConstant(s.expression);
+    if (known === undefined) return false;
+    let live: TS.Statement | undefined = known ? s.thenStatement : s.elseStatement;
+    while (live && ts.isBlock(live)) live = live.statements[live.statements.length - 1];
+    return !!live && (ts.isReturnStatement(live) || ts.isThrowStatement(live));
   }
 
   stmt(s: TS.Statement, o: Out): void {
@@ -3531,6 +3640,48 @@ export class TsCppCompiler {
     return this.truthy(this.expr(e, T.bool), e);
   }
 
+  /**
+   * True when only the truthiness of `n`'s value is used (a condition, `!x`, the left of `||`, `x === true`...):
+   * there an optional chain's `undefined` and false / 0 / '' behave alike, so `a?.b` may give a non-nullable value.
+   */
+  protected truthOnly(n: TS.Node): boolean {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    let c: TS.Node = n;
+    let p = c.parent;
+    while (p && ts.isParenthesizedExpression(p)) {
+      c = p;
+      p = p.parent;
+    }
+    if (!p) return false;
+    if ((ts.isIfStatement(p) || ts.isWhileStatement(p) || ts.isDoStatement(p)) && p.expression === c) return true;
+    if (ts.isForStatement(p) && p.condition === c) return true;
+    if (ts.isConditionalExpression(p) && p.condition === c) return true;
+    if (ts.isPrefixUnaryExpression(p) && p.operator === K.ExclamationToken) return true;
+    if (ts.isBinaryExpression(p)) {
+      const op = p.operatorToken.kind;
+      const other = p.left === c ? p.right : p.left;
+      if ((op === K.EqualsEqualsEqualsToken || op === K.ExclamationEqualsEqualsToken) && other.kind === K.TrueKeyword) return true;
+      // a || b: a only decides (a falsy → b either way); a && b / b of either: the result is that value
+      if (op === K.BarBarToken && p.left === c) return true;
+      if (op === K.BarBarToken || op === K.AmpersandAmpersandToken) return this.truthOnly(p);
+    }
+    return false;
+  }
+
+  /** An optional chain giving a bool / number whose zero value may stand for `undefined` (see truthOnly). */
+  protected falsyChain(t: CType, n: TS.Node): boolean {
+    return (t.k === 'bool' || t.k === 'float' || t.k === 'int') && (this.truthOnly(n) || this.valueUnused(n));
+  }
+
+  /** The value of `n` is thrown away (`f?.();` as a statement, `void f?.()`). */
+  protected valueUnused(n: TS.Node): boolean {
+    const ts = this.ts;
+    let p = n.parent;
+    while (p && ts.isParenthesizedExpression(p)) p = p.parent;
+    return !!p && (ts.isExpressionStatement(p) || ts.isVoidExpression(p));
+  }
+
   truthy(x: Expr, node: TS.Node): string {
     switch (x.t.k) {
       case 'bool': return x.c;
@@ -3619,12 +3770,18 @@ export class TsCppCompiler {
     if (f.k === 'opt' && to.k !== 'opt' && to.k !== 'bool') return this.coerce({ c: `(${x.c}).value()`, t: f.inner }, to, node);
     if (f.k === 'opt' && to.k === 'opt') return `${NS}rt::optCast<${cppType(to.inner)}>(${x.c})`;
     if (f.k === 'null') {
-      if (isNullable(to)) return to.k === 'asset' ? 'nullptr' : `${cppType(to)}()`;
+      if (isNullable(to)) return to.k === 'asset' || cppType(to).endsWith('*') ? 'nullptr' : `${cppType(to)}()`;
       this.error(node, `null where a ${describe(to)} is expected (${describe(to)} has no null in C++)`);
       return zeroValue(to);
     }
     if (to.k === 'class' && f.k === 'class') {
-      // upcast (Ref<Derived> -> Ref<Base>) is implicit; anything else is a type error caught by TS
+      // upcast (Ref<Derived> -> Ref<Base>) is implicit; a downcast is TS narrowing (`a instanceof Sub` then `f(a)`)
+      const fi = f.cls.info as ClassInfo | null;
+      const ti = to.cls.info as ClassInfo | null;
+      let down = false;
+      // (by declarations: the target class may not be analyzed yet)
+      for (let b = ti ? this.baseClassDecl(ti.node) : null; b?.kind === 'user' && fi; b = this.baseClassDecl(b.decl)) if (b.decl === fi.node) down = true;
+      if (down) return `${NS}Ref<${classCpp(to.cls.cpp, to.targs)}>(static_cast<${classCpp(to.cls.cpp, to.targs)}*>((${x.c}).get()))`;
       return x.c;
     }
     if (to.k === 'iface') {
@@ -3730,6 +3887,9 @@ export class TsCppCompiler {
       case K.PostfixUnaryExpression: return this.increment(e as TS.PostfixUnaryExpression, false);
       case K.ConditionalExpression: {
         const c = e as TS.ConditionalExpression;
+        // EDITOR ? a : b, Application.platform === … ? a : b: only the live branch (the other may use unavailable API)
+        const known = this.buildConstant(c.condition);
+        if (known !== undefined) return this.expr(known ? c.whenTrue : c.whenFalse, expected);
         const a = this.expr(c.whenTrue, expected);
         const b = this.expr(c.whenFalse, expected ?? a.t);
         const t = this.unify(a, b, expected, c);
@@ -3788,10 +3948,18 @@ export class TsCppCompiler {
         return x.lit !== undefined ? floatLit(x.lit) : x.cat ? x.cat.join(', ') : x.c;
       case 'error': return x.c;
       case 'json': return `(${x.c}).toString()`;
-      default:
+      default: {
+        const e = this.engineCatPiece(x);
+        if (e !== undefined) return e;
         this.error(node, `${describe(x.t)} cannot be converted to a string`);
         return x.c;
+      }
     }
+  }
+
+  /** An engine value in a string concatenation / template (Pia: a Sprite as its reference string); undefined = refused. */
+  protected engineCatPiece(_x: Expr): string | undefined {
+    return undefined;
   }
 
   protected unify(a: Expr, b: Expr, expected: CType | undefined, node: TS.Node): CType {
@@ -3817,6 +3985,11 @@ export class TsCppCompiler {
     return { c: f.self, t: targs ? { k: 'class', cls: f.cls.ref, targs } : { k: 'class', cls: f.cls.ref } };
   }
 
+  /** Engine-specific conditions known at compile time (Pia: `Application.platform === RuntimePlatform.X`); undefined = not one. */
+  protected engineConstant(_e: TS.Expression): boolean | undefined {
+    return undefined;
+  }
+
   /** engine build constants (EngineProfile.buildConstants: EDITOR / DEVELOPMENT...) and !, &&, || of them: their value in this build, else undefined. */
   buildConstant(e: TS.Expression): boolean | undefined {
     const ts = this.ts;
@@ -3825,6 +3998,10 @@ export class TsCppCompiler {
       const d = this.declOf(this.resolveSymbol(e));
       if (!d || !this.isEngineFile(d.getSourceFile())) return undefined;
       return this.profile.buildConstants[e.text];
+    }
+    {
+      const v = this.engineConstant(e);
+      if (v !== undefined) return v;
     }
     if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) {
       const v = this.buildConstant(e.operand);
@@ -4132,11 +4309,15 @@ export class TsCppCompiler {
   }
 
   protected optionalAccess(p: TS.PropertyAccessExpression): Expr {
+    const ts = this.ts;
     const recv = this.expr(p.expression);
     const t = this.tmp();
     const inner = this.withReceiver({ c: t, t: recv.t }, () => {
       const sym = this.resolveSymbol(p.name);
       const d = this.declOf(sym)!;
+      // a?.x of a project interface (its virtual getter), like propertyAccess
+      if (this.isProjectFile(d.getSourceFile()) && (ts.isPropertySignature(d) || ts.isMethodSignature(d)) && d.parent && ts.isInterfaceDeclaration(d.parent))
+        return this.ifaceMember({ c: t, t: recv.t }, p.name, d);
       if (this.isProjectFile(d.getSourceFile())) return this.memberOn({ c: t, t: recv.t }, p, sym!, d);
       const key = this.apiKey(sym);
       const entry = this.apiEntry(key, sym, d);
@@ -4147,7 +4328,7 @@ export class TsCppCompiler {
     if (inner.t.k === 'error') return inner;
     // value structs are never null natively (getAnimatorTransitionInfo()?.x)
     if (recv.t.k === 'value') return { c: `({ auto ${t} = ${recv.c}; ${inner.c}; })`, t: inner.t };
-    if (!isNullable(inner.t)) return this.error(p, `?. giving ${describe(inner.t)} (no null in C++): use an explicit check, or \`?? default\``);
+    if (!isNullable(inner.t) && !this.falsyChain(inner.t, p)) return this.error(p, `?. giving ${describe(inner.t)} (no null in C++): use an explicit check, or \`?? default\``);
     return { c: `({ auto ${t} = ${recv.c}; ${this.truthy({ c: t, t: recv.t }, p)} ? ${inner.c} : ${zeroValue(inner.t)}; })`, t: inner.t };
   }
 
@@ -4325,7 +4506,7 @@ export class TsCppCompiler {
       const t = this.tmp();
       const args = c.arguments.map((a, i) => this.coerce(this.expr(a, ft.params[i]), ft.params[i] ?? T.error, a)).join(', ');
       if (ft.ret.k === 'void') return { c: `({ auto ${t} = ${fv.c}; if (${t}) ${t}(${args}); })`, t: T.void };
-      if (!isNullable(ft.ret)) return this.error(c, `?.() giving ${describe(ft.ret)} (no null in C++)`);
+      if (!isNullable(ft.ret) && !this.falsyChain(ft.ret, c)) return this.error(c, `?.() giving ${describe(ft.ret)} (no null in C++)`);
       return { c: `({ auto ${t} = ${fv.c}; ${t} ? ${t}(${args}) : ${zeroValue(ft.ret)}; })`, t: ft.ret };
     }
     const spread = c.arguments.find((a) => ts.isSpreadElement(a));
@@ -4364,7 +4545,7 @@ export class TsCppCompiler {
         const inner = this.callOn({ c: t, t: recv.t }, callee, c);
         if (inner.t.k === 'void') return { c: `({ auto ${t} = ${recv.c}; if (${this.truthy({ c: t, t: recv.t }, c)}) ${inner.c}; })`, t: T.void };
         if (inner.t.k === 'error') return inner;
-        if (!isNullable(inner.t)) return this.error(c, `?. giving ${describe(inner.t)} (no null in C++): use an explicit check`);
+        if (!isNullable(inner.t) && !this.falsyChain(inner.t, c)) return this.error(c, `?. giving ${describe(inner.t)} (no null in C++): use an explicit check`);
         return { c: `({ auto ${t} = ${recv.c}; ${this.truthy({ c: t, t: recv.t }, c)} ? ${inner.c} : ${zeroValue(inner.t)}; })`, t: inner.t };
       }
       return this.callOn(null, callee, c, expected);
@@ -4661,6 +4842,14 @@ export class TsCppCompiler {
           : { c: `({ auto ${tmp} = ${lv}; !${this.truthy({ c: tmp, t }, b)} ? ${tmp} : ${this.coerce(r, t, b.right)}; })`, t };
       }
       case K.QuestionQuestionToken: {
+        // record[key] ?? def (Record<K, V> = Map): the default for a missing key
+        if (ts.isElementAccessExpression(b.left) && this.recordArgs(this.checker.getTypeAtLocation(b.left.expression))) {
+          const m = this.expr(b.left.expression);
+          if (m.t.k === 'map') {
+            const mt = m.t;
+            return { c: `${m.c}.getOr(${this.coerce(this.expr(b.left.argumentExpression, mt.key), mt.key, b.left.argumentExpression)}, ${this.coerce(this.expr(b.right, mt.val), mt.val, b.right)})`, t: mt.val };
+          }
+        }
         if (ts.isCallExpression(b.left) && ts.isPropertyAccessExpression(b.left.expression) && b.left.expression.name.text === 'get') {
           const key = this.apiKey(this.resolveSymbol(b.left.expression.name));
           if (key === 'Map.get' || key === 'ReadonlyMap.get') {
@@ -4678,8 +4867,8 @@ export class TsCppCompiler {
           const sym = this.resolveSymbol(b.left.name)!;
           const d = this.declOf(sym)!;
           const inner = this.isProjectFile(d.getSourceFile())
-            ? this.memberOn({ c: t, t: recv.t }, b.left, sym, d)
-            : (this.profile.api[this.apiKey(sym) ?? '']?.get?.(this.apiCtx(b.left, { c: t, t: recv.t }, b.left.expression, [])) ?? this.error(b.left, 'unsupported'));
+            ? ((ts.isPropertySignature(d) || ts.isMethodSignature(d)) && d.parent && ts.isInterfaceDeclaration(d.parent) ? this.ifaceMember({ c: t, t: recv.t }, b.left.name, d) : this.memberOn({ c: t, t: recv.t }, b.left, sym, d))
+            : (this.apiEntry(this.apiKey(sym) ?? null, sym, d)?.get?.(this.apiCtx(b.left, { c: t, t: recv.t }, b.left.expression, [])) ?? this.error(b.left, 'unsupported'));
           const def = this.expr(b.right, inner.t);
           return { c: `({ auto ${t} = ${recv.c}; ${this.truthy({ c: t, t: recv.t }, b)} ? ${inner.c} : ${this.coerce(def, inner.t, b.right)}; })`, t: inner.t };
         }
@@ -5409,22 +5598,23 @@ function assemble(self: TsCppCompiler, headerName: string): { header: string; so
   for (const n of natives) h.push(`#include ${cString(path.basename(n))}`);
   h.push('');
   const classes = [...(me.classDefs as Map<ClassInfo, string>).keys()];
-  const modules = new Map<string, { enums: string[]; fwd: string[]; protos: string[] }>();
+  const modules = new Map<string, { enums: string[]; fwd: string[]; protos: string[]; early: string[] }>();
   const mod = (ns: string) => {
     let m = modules.get(ns);
-    if (!m) modules.set(ns, (m = { enums: [], fwd: [], protos: [] }));
+    if (!m) modules.set(ns, (m = { enums: [], fwd: [], protos: [], early: [] }));
     return m;
   };
   for (const e of me.enumDefs as { e: EnumInfo; text: string }[]) mod(e.e.module.nsName).enums.push(e.text);
   for (const c of classes) if (!c.isScript) mod(c.module.nsName).fwd.push(`${c.tparams?.length ? `template <${c.tparams.map((p) => `class ${p}`).join(', ')}> ` : ''}class ${cppIdent(c.name)};`);
   for (const i of (me.ifaceDefs as Map<IfaceInfo, string>).keys()) mod(i.module.nsName).fwd.push(`${i.tparams.length ? `template <${i.tparams.map((p) => `class ${p}`).join(', ')}> ` : ''}class ${cppIdent(i.name)};`);
-  for (const p of me.protos as { m: ModuleInfo; text: string }[]) mod(p.m.nsName).protos.push(p.text);
+  // module variables of primitive types are declared before the classes (default arguments of methods name them)
+  for (const p of me.protos as { m: ModuleInfo; text: string; early?: boolean }[]) (p.early ? mod(p.m.nsName).early : mod(p.m.nsName).protos).push(p.text);
   h.push('namespace game {');
   for (const c of classes) if (c.isScript) h.push(`class ${cppIdent(c.name)};`);
   for (const [ns, m] of modules) {
-    if (!m.enums.length && !m.fwd.length) continue;
+    if (!m.enums.length && !m.fwd.length && !m.early.length) continue;
     h.push(`namespace ${ns} {`);
-    h.push(...m.fwd, ...m.enums);
+    h.push(...m.fwd, ...m.enums, ...m.early);
     h.push('}');
   }
   // interfaces (bases first), then class definitions (bases first)

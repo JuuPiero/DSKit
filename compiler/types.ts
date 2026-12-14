@@ -254,7 +254,11 @@ export function zeroValue(t: CType): string {
     case 'bool': return 'false';
     case 'asset': case 'scene': return 'nullptr';
     case 'enum': return t.e.isString ? `${NS}String()` : `(${t.e.cpp})0`;
-    default: return `${cppType(t)}()`;
+    default: {
+      // pointer types (engine objects held by pointer): `X*()` is not an expression
+      const c = cppType(t);
+      return c.endsWith('*') ? 'nullptr' : `${c}()`;
+    }
   }
 }
 

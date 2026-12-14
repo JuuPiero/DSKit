@@ -55,6 +55,11 @@ Drawing is in the sibling libraries ThreeDS / TwoDS / Opengl3DS (`F:\Workspace\S
 - A change must keep PiaEngine's generated C++ byte-identical unless intended: dump its fixtures before / after
   (com.pia.3ds Tests~/tools/pia2cpp-run.ts with PIA2CPP_PROJECT / PIA2CPP_OUT, with and without PIA2CPP_DUMP),
   diff, then run its pia2cpp.test.ts (core vs generated C++ field by field).
+- Header order (assemble): forward declarations, enums and module variables of primitive types (`protos[].early`:
+  default arguments name them), then class definitions, then the other module variables. Anything a class body reads
+  from a class defined later must be defined out of line (`pushDef`), like the forwarding overloads of parameter
+  defaults; defaults are compiled at assembly time, so emitClass queues what they name (`requireNamed`). GCC statement
+  expressions are not allowed at namespace scope: module variable initializers holding one run in a lambda.
 - `import type * as TS from 'typescript'` only (type position): the consumer passes its own `ts` module
   (CompileOptions.ts) and maps `typescript` in its tsconfig paths.
 
