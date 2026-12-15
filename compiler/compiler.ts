@@ -688,8 +688,15 @@ export class TsCppCompiler {
     return f.startsWith(this.projectRoot + path.sep) && !f.includes(`${path.sep}node_modules${path.sep}`) && !sf.isDeclarationFile;
   }
 
-  resolveSymbol(node: TS.Node): TS.Symbol | undefined {
-    let s = this.checker.getSymbolAtLocation(node);
+  /** the variable an identifier reads (the name of a shorthand property `{ x }` is both: TypeScript answers the property) */
+  protected valueSymbol(id: TS.Identifier): TS.Symbol | undefined {
+    const p = id.parent;
+    if (p && this.ts.isShorthandPropertyAssignment(p) && p.name === id) return this.checker.getShorthandAssignmentValueSymbol(p);
+    return this.checker.getSymbolAtLocation(id);
+  }
+
+  resolveSymbol(node: TS.Node, known?: TS.Symbol): TS.Symbol | undefined {
+    let s = known ?? this.checker.getSymbolAtLocation(node);
     if (s && s.flags & this.ts.SymbolFlags.Alias) s = this.checker.getAliasedSymbol(s);
     return s;
   }
@@ -1981,7 +1988,7 @@ export class TsCppCompiler {
     const visit = (n: TS.Node): void => {
       if (found) return;
       if (ts.isIdentifier(n)) {
-        const sym = this.checker.getSymbolAtLocation(n);
+        const sym = this.valueSymbol(n);
         if (sym && syms.has(sym)) found = true;
       } else if (!ts.isFunctionExpression(n) && !ts.isFunctionDeclaration(n) && !ts.isClassLike(n)) ts.forEachChild(n, visit);
     };
@@ -2530,7 +2537,7 @@ export class TsCppCompiler {
       const isFn = n !== owner && (ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isFunctionDeclaration(n));
       if (isFn) fnStack.push(n);
       if (fnStack.length && ts.isIdentifier(n)) {
-        const s = this.checker.getSymbolAtLocation(n);
+        const s = this.valueSymbol(n);
         if (s && written.has(s)) {
           const d = this.declOf(s);
           const inner = fnStack[fnStack.length - 1];
@@ -3608,7 +3615,7 @@ export class TsCppCompiler {
     const ts = this.ts;
     while (ts.isParenthesizedExpression(e)) e = e.expression;
     if (!ts.isIdentifier(e)) return;
-    const s = this.checker.getSymbolAtLocation(e);
+    const s = this.valueSymbol(e);
     const l = s && this.findLocal(s);
     if (l && l.t.k === 'value' && l.escapedAt < 0) l.escapedAt = e.getStart();
   }
@@ -4031,8 +4038,8 @@ export class TsCppCompiler {
     }
     if (id.text === 'NaN') return { c: '__builtin_nanf("")', t: T.float };
     if (id.text === 'Infinity') return { c: '__builtin_huge_valf()', t: T.float };
-    const raw = this.checker.getSymbolAtLocation(id);
-    const sym = this.resolveSymbol(id);
+    const raw = this.valueSymbol(id);
+    const sym = this.resolveSymbol(id, raw);
     if (!sym) return this.error(id, `unknown name '${id.text}'`);
     const local = (raw && this.findLocal(raw)) || this.findLocal(sym);
     if (local) {
@@ -5400,7 +5407,7 @@ export class TsCppCompiler {
     const ts = this.ts;
     while (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e)) e = e.expression;
     if (ts.isIdentifier(e)) {
-      const sym = this.checker.getSymbolAtLocation(e);
+      const sym = this.valueSymbol(e);
       const l = sym && this.findLocal(sym);
       if (l) {
         if (l.fn !== this.fn && this.fn.kind === 'lambda' && !l.fn.hoisted && !l.box) {
