@@ -889,7 +889,7 @@ export class TsCppCompiler {
     }
     if (t.flags & F.Union) {
       const parts = (t as TS.UnionType).types.filter((x) => !(x.flags & (F.Null | F.Undefined | F.Void)));
-      if (parts.length === 0) return T.null;
+      if (parts.length === 0) return (t as TS.UnionType).types.some((x) => x.flags & F.Null) ? T.null : T.void; // void | undefined: the result of a?.f()
       // `'Cube' | 'Sphere' | (string & {})` (a string with suggestions): a string
       // (engine classes standing for reference strings: EngineProfile.stringClasses)
       const refClass = (x: TS.Type) => {

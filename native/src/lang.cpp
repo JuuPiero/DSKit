@@ -417,8 +417,8 @@ String toFixed(float v, int32_t digits) {
     if (digits < 0) digits = 0;
     if (digits > 20) digits = 20;
     int n = snprintf(t, sizeof t, "%.*f", (int)digits, (double)v);
-    if (n > 0 && t[0] == '-') {  // JS: (-0.001).toFixed(2) = "-0.00"; keep C's output
-    }
+    // JS: (-0).toFixed(2) = "0.00", (-0.001).toFixed(2) = "-0.00"
+    if (n > 0 && t[0] == '-' && v == 0) return String(t + 1, n - 1);
     return String(t, n);
 }
 
