@@ -2258,6 +2258,9 @@ export class TsCppCompiler {
         conv.push(p.init ? `(n_ > ${i} ? ${c} : ${this.forwardedDefault(p, m.params, false) ? this.defaultArgIn(p, ci, `static_cast<${cls}*>(s_)`, m.params.slice(0, i), false, conv.slice(0, i)) : this.defaultArg(p)})` : c);
       });
       if (!ok) continue;
+      // a message written without its parameter (`onCollisionEnter() {}`) still has it in C++ (messageParams)
+      const msgArg = m.lifecycle ? (m.messageArg ?? this.profile.messageArgs[m.name]) : undefined;
+      if (msgArg) while (conv.length < (Array.isArray(msgArg) ? msgArg.length : 1)) conv.push('{}');
       const fn = `rm_${id}_${m.cpp}`;
       const callName = m.lifecycle ? m.cpp : m.cpp;
       lines.push(`static void ${fn}(${NS}${this.profile.scriptRoot}* s_, const ${NS}Arg* a_, int n_) { (void)a_; (void)n_; (void)static_cast<${cls}*>(s_)->${callName}(${conv.join(', ')}); }`);
@@ -3343,7 +3346,8 @@ export class TsCppCompiler {
     }
     const decl = init.declarations[0];
     const name = decl.name as TS.Identifier;
-    const iter = this.expr(s.expression);
+    const en = this.enumObject(s.expression);
+    const iter: Expr = en ? { c: '', t: T.array(T.string) } : this.expr(s.expression);
     const t = iter.t;
     let keys: string | null = null;
     let indices: string | null = null;
@@ -3352,7 +3356,8 @@ export class TsCppCompiler {
       this.error(s.expression, 'for...in over a Map lists nothing in JavaScript (Map keys are not properties): use for (const [key, value] of map)');
       return;
     }
-    if ((t.k === 'map' && t.key.k === 'string') || t.k === 'json') keys = `${NS}rt::objectKeys(${iter.c})`;
+    if (en) keys = `${NS}Array<${NS}String>{${en.entries.map(([k]) => strLit(k)).join(', ')}}`;
+    else if ((t.k === 'map' && t.key.k === 'string') || t.k === 'json') keys = `${NS}rt::objectKeys(${iter.c})`;
     else if (t.k === 'map' && isNumeric(t.key)) {
       // Record<number, V>: JS lists integer keys in ascending order
       keys = `({ auto m_ = ${iter.c}; std::vector<${cppType(t.key)}> v_; for (int32_t i_ = 0; i_ < m_.slotCount(); i_++) if (m_.slotLive(i_)) v_.push_back(m_.keyAt(i_)); std::sort(v_.begin(), v_.end()); ${NS}Array<${NS}String> k_ = ${NS}Array<${NS}String>::create(); for (auto& x_ : v_) k_.push(${NS}cat(x_)); k_; })`;
@@ -3773,6 +3778,9 @@ export class TsCppCompiler {
       this.needJson(to);
       return `${NS}rt::fromJson<${cppType(to.k === 'stdstr' ? T.string : to)}>(${x.c})`;
     }
+    // a new array of JSON values used as T[] (Object.values(Mode).filter((v) => typeof v === 'number')): converted copies
+    if (to.k === 'array' && f.k === 'array' && f.elem.k === 'json' && x.fresh && this.jsonConvertible(to.elem))
+      return `({ auto f_ = ${x.c}; auto o_ = ${cppType(to)}::create(); for (int32_t i_ = 0; i_ < f_.length(); i_++) o_.push(${this.coerce({ c: 'f_.get(i_)', t: T.json }, to.elem, node)}); o_; })`;
     if (to.k === 'opt' && f.k !== 'null' && f.k !== 'opt') return `${cppType(to)}(${this.coerce(x, to.inner, node)})`;
     if (f.k === 'opt' && to.k !== 'opt' && to.k !== 'bool') return this.coerce({ c: `(${x.c}).value()`, t: f.inner }, to, node);
     if (f.k === 'opt' && to.k === 'opt') return `${NS}rt::optCast<${cppType(to.inner)}>(${x.c})`;
@@ -4162,14 +4170,17 @@ export class TsCppCompiler {
             },
           };
         }
-      } else if (ts.isPropertyDeclaration(d) || ts.isPropertySignature(d) || ts.isGetAccessorDeclaration(d) || ts.isSetAccessorDeclaration(d)) {
+      } else if (ts.isPropertyDeclaration(d) || ts.isPropertySignature(d) || ts.isGetAccessorDeclaration(d) || ts.isSetAccessorDeclaration(d) || ts.isParameter(d)) {
         const setter = 'set' + member[0].toUpperCase() + member.slice(1);
         const getM = methods(member, 0)[0];
         const setM = methods(setter, 1)[0];
         if (getM || setM) {
           const propType = (c: ApiCtx) => this.mapType(this.checker.getTypeOfSymbolAtLocation(sym, c.node), c.node, key);
+          // (a getter returning `T&` = the member itself: `follow.followOffset.y = 2` changes it, like TS)
+          const live = !!getM && /&\s*$/.test(getM.ret) && !/\bconst\b/.test(getM.ret);
           entry = {
-            get: getM ? (c) => ({ c: `${head(c)}${member}()`, t: this.nativeResult(propType(c), getM), fresh: true }) : undefined,
+            live: live || undefined,
+            get: getM ? (c) => ({ c: `${head(c)}${member}()`, t: this.nativeResult(propType(c), getM), fresh: !live }) : undefined,
             set: setM ? (c, v) => `${head(c)}${setter}(${this.nativeValue(v, propType(c), setM.params[0], c.node)})` : undefined,
           };
           // compound assignments (+=) need both
@@ -4477,7 +4488,65 @@ export class TsCppCompiler {
     return null;
   }
 
+  /**
+   * An enum used as an object (`Mode[value]`, `Object.keys(Mode)`, `for (const k in Mode)`): the properties of the
+   * object TypeScript emits for it, in JavaScript's order (integer keys first, ascending; numeric members add their
+   * reverse mapping, the last member of a value wins). null = `node` isn't an enum.
+   */
+  enumObject(node: TS.Node): { entries: [string, string | number][]; isString: boolean; t: CType } | null {
+    const ts = this.ts;
+    let e = node;
+    while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression;
+    if (!ts.isIdentifier(e) && !ts.isPropertyAccessExpression(e)) return null;
+    const sym = this.resolveSymbol(ts.isIdentifier(e) ? e : (e.name as TS.Identifier));
+    const d = sym && this.declOf(sym);
+    if (!d || !ts.isEnumDeclaration(d)) return null;
+    const order: string[] = [];
+    const values = new Map<string, string | number>();
+    const set = (k: string, v: string | number) => {
+      if (!values.has(k)) order.push(k);
+      values.set(k, v);
+    };
+    let isString = true;
+    for (const part of sym.declarations ?? [d]) {
+      if (!ts.isEnumDeclaration(part)) continue;
+      for (const m of part.members) {
+        const name = ts.isIdentifier(m.name) || ts.isStringLiteral(m.name) ? m.name.text : m.name.getText();
+        const v = this.checker.getConstantValue(m) ?? 0;
+        set(name, v);
+        if (typeof v === 'number') {
+          isString = false;
+          set(String(v), name);
+        }
+      }
+    }
+    const index = (k: string) => /^(0|[1-9]\d*)$/.test(k) && Number(k) < 4294967295;
+    const keys = [...order.filter(index).sort((a, b) => Number(a) - Number(b)), ...order.filter((k) => !index(k))];
+    return { entries: keys.map((k) => [k, values.get(k)!]), isString, t: this.mapType(this.checker.getDeclaredTypeOfSymbol(sym), node, 'the enum') };
+  }
+
+  /** `Mode[x]`: the member's name for a number, its value for a name (a missing key: null / 0, like Records) */
+  protected enumAccess(en: { entries: [string, string | number][]; t: CType }, e: TS.ElementAccessExpression): Expr {
+    const x = this.expr(e.argumentExpression);
+    if (x.t.k === 'error') return x;
+    if (isNumeric(x.t) || (x.t.k === 'enum' && !x.t.e.isString)) {
+      const rows = en.entries.filter(([k, v]) => typeof v === 'string' && /^-?\d+$/.test(k)).map(([k, v]) => `case ${intLit(Number(k))}: return ${strLit(v as string)};`);
+      return { c: `([](int32_t k_) -> ${NS}String { switch (k_) { ${rows.join(' ')} default: return ${NS}String(); } })(${this.coerce(x, T.int, e.argumentExpression)})`, t: T.string, fresh: true };
+    }
+    if (!isStringy(x.t)) return this.error(e, `indexing an enum with ${describe(x.t)} is not supported (a number or a member name)`);
+    // a computed name: TypeScript types it as the enum (keyof typeof Mode) or as string
+    const rt = this.checker.getTypeAtLocation(e);
+    const out = rt.flags & (this.ts.TypeFlags.StringLike | this.ts.TypeFlags.EnumLike | this.ts.TypeFlags.NumberLike | this.ts.TypeFlags.Union) ? this.mapType(rt, e, 'the enum member') : en.t;
+    const name = isStringy(out) && !en.entries.every(([, v]) => typeof v === 'string');
+    const rows = en.entries
+      .filter(([k, v]) => (name ? typeof v === 'string' : !(typeof v === 'string' && /^-?\d+$/.test(k))))
+      .map(([k, v]) => `if (k_ == ${strLit(k)}) return ${typeof v === 'string' ? strLit(v) : `(${cppType(out)})${intLit(v)}`};`);
+    return { c: `([](const ${NS}String& k_) -> ${cppType(out)} { ${rows.join(' ')} return ${zeroValue(out)}; })(${this.coerce(x, T.string, e.argumentExpression)})`, t: out, fresh: true };
+  }
+
   protected elementAccess(e: TS.ElementAccessExpression): Expr {
+    const en = this.enumObject(e.expression);
+    if (en) return this.enumAccess(en, e);
     const o = this.matchAsArray(this.expr(e.expression));
     if (o.t.k === 'json') {
       const k = this.expr(e.argumentExpression);
@@ -4994,7 +5063,18 @@ export class TsCppCompiler {
         if (l.t.k === 'error' || r.t.k === 'error') return { c: 'false', t: T.bool };
         return this.error(b, 'instanceof: the right side must be a project class (or Error), the left side an object');
       }
-      case K.InKeyword: return this.error(b, "'in' is not supported");
+      case K.InKeyword: {
+        // `name in Mode` / `key in record`
+        const en = this.enumObject(b.right);
+        if (en) {
+          const k = this.coerce(this.expr(b.left), T.string, b.left);
+          return { c: `([](const ${NS}String& k_) { return ${en.entries.map(([n]) => `k_ == ${strLit(n)}`).join(' || ') || 'false'}; })(${k})`, t: T.bool, fresh: true };
+        }
+        const o = this.expr(b.right);
+        const name = this.checker.getTypeAtLocation(b.right).getSymbol()?.name;
+        if (o.t.k === 'map' && name !== 'Map' && name !== 'WeakMap') return { c: `${o.c}.has(${this.coerce(this.expr(b.left, o.t.key), o.t.key, b.left)})`, t: T.bool, fresh: true };
+        return o.t.k === 'error' ? o : this.error(b, "'in' is supported for enums and Record<K, V> objects only");
+      }
       case K.CommaToken: return this.error(b, 'the comma operator is not supported here');
       default:
         return this.error(b, `operator ${b.operatorToken.getText()} is not supported`);
@@ -5560,8 +5640,8 @@ export class TsCppCompiler {
         const inner = target.expression;
         const isym = this.resolveSymbol(inner.name);
         const ikey = this.apiKey(isym);
-        const ientry = ikey ? this.profile.api[ikey] : undefined;
         const idecl = this.declOf(isym);
+        const ientry = ikey ? this.apiEntry(ikey, isym, idecl) : undefined;
         if (idecl && this.isProjectFile(idecl.getSourceFile()) && (ts.isGetAccessorDeclaration(idecl) || ts.isSetAccessorDeclaration(idecl)))
           return this.error(target, `modifying a member of '${inner.name.text}' (a getter): in TypeScript this changes the object the getter returned; assign the whole value through the setter instead`);
         if (ientry?.get && ientry.set) {
